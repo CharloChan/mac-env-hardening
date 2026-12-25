@@ -1,8 +1,8 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、單組代理環境、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **AI Agent Skill**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、單組代理環境、5 層本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.0）**。
 
-支援跨代理執行（Antigravity、Claude Code、Codex、Cursor、Computer-Use 桌面型 AI 等），內建 **Tier 1 / Tier 2 / Tier 3 通用能力適配** 與 **8 階段嚴格驗收契約（Stage 1 → Stage 8）**。
+遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
 ---
 
@@ -57,14 +57,18 @@ rm -rf /tmp/mac-env-hardening-repo
 
 安裝後直接向你的 AI 代理下達指令即可：
 
-- **新機／舊機全流程配置（推薦口令）**：
+- **寬泛喚醒（自動彈出 5 選 1 選單）**：
+  > 「執行 `mac-env-hardening`」
+- **新機／舊機全流程配置（模式 A — 直達 Stage 1 → 8 連續推進）**：
   > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 連續自動推進幫我配置這台 Mac：必跑 5 層軟體／服務／瀏覽器分流掃描並安全注入規則，只在 `CHECKPOINT 1/2/3` 停下等我操作，其餘自動步驟請直接連續執行到底不要中途問我要不要繼續。」
 - **僅清理／卸載本地 Claude 痕跡（模式 B）**：
-  > 「使用 `mac-env-hardening` 的獨立模式 B 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
+  > 「使用 `mac-env-hardening` 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
 - **僅做唯讀體檢（模式 C）**：
-  > 「使用 `mac-env-hardening` 的唯讀模式檢查這台 Mac 是否有 IP / DNS / IPv6 / WebRTC / 定位或舊 Claude 殘留洩漏。」
-- **獨立掃描本機軟體與服務分流建議（模式 D）**：
-  > 「使用 `mac-env-hardening` 掃描我這台電腦裝了哪些常用軟體和開發服務，給我一份 Clash 分流建議。」
+  > 「使用 `mac-env-hardening` 唯讀檢查這台 Mac 是否有 IP / DNS / IPv6 / WebRTC / 定位或舊 Claude 殘留洩漏。」
+- **僅掃描本機 5 層軟體／服務／瀏覽器分流建議（模式 D）**：
+  > 「使用 `mac-env-hardening` 掃描我這台電腦的軟體、常駐服務、開發鏡像與瀏覽器紀錄，給我一份 Clash 分流建議。」
+- **僅執行防家寬 IP 送中（模式 E）**：
+  > 「使用 `mac-env-hardening` 幫我只跑 Chrome / Google / Meta 防家寬 IP 送中自動加固。」
 
 ---
 
@@ -72,17 +76,19 @@ rm -rf /tmp/mac-env-hardening-repo
 
 ```text
 skills/mac-env-hardening/
-├── SKILL.md                                 # 嚴格 8 階段主流程與 Tier 1/2/3 多能力適配
+├── SKILL.md                                 # 精簡總控（~175 行）：意圖路由、5 選 1 選單、5 條紅線與 3 斷點連續推進
 ├── scripts/
-│   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本
-│   ├── scan_split_routing.py                # 本機軟體、開發鏡像與瀏覽器高頻站點掃描 ＋ 分流建議與規則匯出
+│   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本（40+ 項檢查）
+│   ├── scan_split_routing.py                # 5 層本機軟體、常駐服務、雲盤/CLI、開發鏡像與瀏覽器高頻站點掃描
 │   ├── build_clash_profile.py               # 雙跳節點解析、自訂直連安全注入、RouteGuard 校驗與配置生成
-│   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/Meta 防送中 CDP 腳本
+│   ├── harden_system.sh                     # Stage 2 系統偽裝／IPv6 ＋ Stage 5 Chrome 策略冪等封裝（含 --dry-run）
+│   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/2026 Meta 防送中 CDP 腳本
 │   ├── claude_clean.sh                      # 6 層本地 Claude 殘留掃描、安全清空與 --uninstall-apps 卸載
 │   └── download_deps.sh                     # 分階段依賴下載安裝器（含 GitHub 鏡像與 codesign 校驗）
 ├── resources/
 │   └── clash-tun-cn-whitelist.yaml          # 去敏單組 TUN + 四層防漏 DoH + 864 條嚴格國內白名單模板
 └── references/
+    ├── stage-playbooks.md                   # 按需載入之詳細 GUI 步驟、Tier 1/2/3 矩陣與獨立模式 B/C/D/E 手冊
     └── troubleshooting.md                   # 衝突代理、Tailscale DNS、防送中拉回、CDP 排查與緊急斷網恢復
 ```
 
