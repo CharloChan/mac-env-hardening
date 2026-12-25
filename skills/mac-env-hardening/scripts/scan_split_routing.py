@@ -1806,18 +1806,17 @@ def print_human_report(report):
             for item in bh["unclassifiedFrequentDomains"]:
                 print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
 
-    print("\n[11] ✈️ 可選「普通機場高流量分流軌」建議（若額外提供普通機場訂閱 --sub-url）")
+    print("\n[11] ✈️ 必配「普通機場高流量分流軌」建議（標準三軌必傳 --sub-url）")
     print("  （核心 AI 如 Claude/ChatGPT/Codex/Cursor 與 Google 帳號一律硬鎖定在美區家寬 PROXY，絕不分流至機場）")
     rec_cats = []
     for item in report.get("airportOffloadRecommendations", []):
         sig = f" [本機偵測: {', '.join(item['detectedSignals'])}]" if item["detectedSignals"] else ""
-        mark = "⭐ 推薦開啟" if item["recommended"] else "○ 按需選開"
+        mark = "⭐ 推薦開啟" if item["recommended"] else "○ 預設開啟"
         print(f"  - [{item['category']}] {mark} — {item['label']}{sig}")
         print(f"      說明: {item['note']}")
         if item["recommended"]:
             rec_cats.append(item["category"])
-    if rec_cats:
-        print(f"  建議 --sub-categories 參數: {','.join(rec_cats)}")
+    print(f"  預設全開 --sub-categories: dev_downloads,gaming,media,social_media（本機強訊號: {','.join(rec_cats) or 'dev_downloads'}）")
 
     print("\n================================================================")
     has_svc_rec = any(bool(s.get("newRules")) for s in report.get("localServices", []))
@@ -1830,9 +1829,9 @@ def print_human_report(report):
         bh_flag = " --scan-browser-history" if bh else ""
         print(" 匯出建議直連規則範例：")
         print(f"   python3 ./scripts/scan_split_routing.py{bh_flag} --export-rules /tmp/extra-direct.txt --include {inc}")
-        print("   python3 ./scripts/build_clash_profile.py --front ... --landing ... --extra-direct-file /tmp/extra-direct.txt -o ~/Downloads/us-tun-profile.yaml")
+        print("   python3 ./scripts/build_clash_profile.py --front ... --landing ... --sub-url <普通機場訂閱> --extra-direct-file /tmp/extra-direct.txt -o ~/Downloads/us-tun-profile.yaml")
     else:
-        print(" 本機無額外必補直連規則，可直接使用標準模板生成配置。")
+        print(" 本機無額外必補直連規則，可直接帶 --sub-url <普通機場訂閱> 生成標準三軌配置。")
     print("================================================================")
 
 

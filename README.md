@@ -1,6 +1,6 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、單組代理環境、5 層本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.0）**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.1）**。
 
 遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
@@ -15,8 +15,8 @@
 2. **本地 Claude 6 層清空 ＋ 可選徹底卸載（Stage 1/2 或獨立模式 B）**
    - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋、Claude Code CLI 狀態與 XDG 快取、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒
    - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
-3. **Clash Verge Rev 純 TUN ＋ 三軌智慧分流（`DIRECT` / 可選 `日常高流量` 機場 / `PROXY` 美區家寬）＋ 864 條嚴格國內白名單（Stage 1/3）**
-   - **預設單組 ＋ 可選普通機場省流分組（`--sub-url`）**：不提供機場訂閱時維持極簡單一 `PROXY` 組；若額外提供普通機場訂閱，自動建立 `proxy-providers` ＋ `日常高流量`（含 `url-test` 自動測速），依勾選將開發大檔下載（GitHub/Docker/HuggingFace）、遊戲平台（Steam/Epic）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（IG/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬，且所有海外流量仍受 `NETWORK,udp,REJECT` 保護零 UDP 洩漏**！
+3. **Clash Verge Rev 純 TUN ＋ 標準三軌智慧分流（`DIRECT` / 必配 `日常高流量` 機場 / `PROXY` 美區家寬）＋ 864 條嚴格國內白名單（Stage 1/3）**
+   - **強制標配普通機場省流分組（`--sub-url` 必傳）**：Stage 1 必須向使用者收集 1 個普通機場訂閱連結與省流分類，自動建立 `proxy-providers` ＋ `日常高流量`（含 `url-test` 自動測速），預設將開發大檔下載（GitHub/Docker/HuggingFace）、遊戲平台（Steam/Epic）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（IG/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬，且所有海外流量仍受 `NETWORK,udp,REJECT` 保護零 UDP 洩漏**！（僅使用者明確書面放棄普通機場時才允許加 `--allow-single-group`。）
    - **3 維度全量分流掃描（`scan_split_routing.py`，免 `sudo`、零隱私洩漏）**：
      - *靜態層*：55+ 款常見國內軟體、`LaunchAgents/Daemons` 背景服務、`CloudStorage` 雲盤、雲端 CLI、Docker/npm/pip/uv/conda/cargo/Go/Flutter/Maven 國內鏡像源
      - *歷史足跡層*：`~/Library/HTTPStorages` 曾連網套件 Bundle ID（不碰 Cookie）、本機網路 CLI 工具（`cloudflared`/`frpc`/`ossutil`/`aria2c`/`rclone`/`ollama` 等）、既有舊代理（FlClash/Clash Party/ClashX/Clash Verge）自訂 `DIRECT` 規則遷移（不讀節點密碼與訂閱），以及（`--scan-browser-history`）瀏覽器近 60 天高頻一級網域與書籤（絕不讀路徑／標題）
@@ -65,7 +65,7 @@ rm -rf /tmp/mac-env-hardening-repo
 - **寬泛喚醒（自動彈出 5 選 1 選單）**：
   > 「執行 `mac-env-hardening`」
 - **新機／舊機全流程配置（模式 A — 直達 Stage 1 → 8 連續推進）**：
-  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 連續自動推進幫我配置這台 Mac：必跑 5 層軟體／服務／瀏覽器分流掃描並安全注入規則，只在 `CHECKPOINT 1/2/3` 停下等我操作，其餘自動步驟請直接連續執行到底不要中途問我要不要繼續。」
+  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 連續自動推進幫我配置這台 Mac：必跑 3 維度軟體／服務／瀏覽器分流掃描，必配普通機場高流量省流分組並安全注入規則，只在 `CHECKPOINT 1/2/3` 停下等我操作，其餘自動步驟請直接連續執行到底不要中途問我要不要繼續。」
 - **僅清理／卸載本地 Claude 痕跡（模式 B）**：
   > 「使用 `mac-env-hardening` 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
 - **僅做唯讀體檢（模式 C）**：

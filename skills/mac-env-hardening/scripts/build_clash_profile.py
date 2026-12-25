@@ -545,7 +545,8 @@ PROTECTED_HOME_IP_DOMAINS = {
     "cursor.com", "cursor.sh", "windsurf.com", "stripe.com", "paypal.com", "wise.com",
 }
 
-# Built-in high-bandwidth rule bundles for optional secondary airport group (日常高流量)
+# Built-in high-bandwidth rule bundles for mandatory secondary airport group (日常高流量)
+# Enriched from battle-tested HK / CF / DMIT offload rules (100% generic, zero personal domains)
 SUB_CATEGORY_RULES = {
     "dev_downloads": [
         "DOMAIN-SUFFIX,objects.githubusercontent.com",
@@ -562,6 +563,13 @@ SUB_CATEGORY_RULES = {
         "DOMAIN-SUFFIX,cdn-lfs.huggingface.co",
         "DOMAIN-SUFFIX,cdn-lfs-us-1.huggingface.co",
         "DOMAIN-SUFFIX,brew.sh",
+        "DOMAIN-SUFFIX,argotunnel.com",
+        "DOMAIN-SUFFIX,cftunnel.com",
+        "DOMAIN,api.cloudflare.com",
+        "DOMAIN-SUFFIX,r2.cloudflarestorage.com",
+        "DOMAIN-SUFFIX,r2.dev",
+        "DOMAIN-SUFFIX,adobe.com",
+        "DOMAIN-SUFFIX,linux.do",
     ],
     "gaming": [
         "DOMAIN-SUFFIX,steampowered.com",
@@ -569,7 +577,18 @@ SUB_CATEGORY_RULES = {
         "DOMAIN-SUFFIX,steamstatic.com",
         "DOMAIN-SUFFIX,steamcontent.com",
         "DOMAIN-SUFFIX,steamserver.net",
+        "DOMAIN-SUFFIX,steamusercontent.com",
         "DOMAIN-SUFFIX,steamgames.com",
+        "DOMAIN-SUFFIX,steam-chat.com",
+        "DOMAIN-SUFFIX,steamstat.us",
+        "DOMAIN-SUFFIX,s.team",
+        "DOMAIN-SUFFIX,valvesoftware.com",
+        "DOMAIN,steambroadcast.akamaized.net",
+        "DOMAIN,steamcommunity-a.akamaihd.net",
+        "DOMAIN,steamstore-a.akamaihd.net",
+        "DOMAIN,steamusercontent-a.akamaihd.net",
+        "DOMAIN,steamuserimages-a.akamaihd.net",
+        "DOMAIN,steampipe.akamaized.net",
         "DOMAIN-SUFFIX,epicgames.com",
         "DOMAIN-SUFFIX,unrealengine.com",
         "DOMAIN-SUFFIX,blizzard.com",
@@ -582,14 +601,29 @@ SUB_CATEGORY_RULES = {
     "media": [
         "DOMAIN-SUFFIX,googlevideo.com",
         "DOMAIN-SUFFIX,ytimg.com",
+        "DOMAIN,yt3.googleusercontent.com",
         "DOMAIN-SUFFIX,youtube.com",
         "DOMAIN-SUFFIX,youtu.be",
+        "DOMAIN-SUFFIX,yt.be",
+        "DOMAIN-SUFFIX,youtube-nocookie.com",
+        "DOMAIN-SUFFIX,youtubekids.com",
+        "DOMAIN-SUFFIX,youtubegaming.com",
         "DOMAIN-SUFFIX,netflix.com",
         "DOMAIN-SUFFIX,nflxvideo.net",
         "DOMAIN-SUFFIX,nflximg.net",
         "DOMAIN-SUFFIX,nflxso.net",
         "DOMAIN-SUFFIX,spotify.com",
         "DOMAIN-SUFFIX,scdn.co",
+        "DOMAIN-SUFFIX,pscdn.co",
+        "DOMAIN-SUFFIX,spoti.fi",
+        "DOMAIN-SUFFIX,spotify.link",
+        "DOMAIN-SUFFIX,spotifycdn.com",
+        "DOMAIN,audio-ak-spotify-com.akamaized.net",
+        "DOMAIN,audio4-ak-spotify-com.akamaized.net",
+        "DOMAIN,heads-ak-spotify-com.akamaized.net",
+        "DOMAIN,heads4-ak-spotify-com.akamaized.net",
+        "DOMAIN,spotify.map.fastly.net",
+        "DOMAIN,spotify.map.fastlylb.net",
         "DOMAIN-SUFFIX,twitch.tv",
         "DOMAIN-SUFFIX,ttvnw.net",
         "DOMAIN-SUFFIX,vimeo.com",
@@ -599,17 +633,39 @@ SUB_CATEGORY_RULES = {
         "DOMAIN-SUFFIX,tiktokv.com",
     ],
     "social_media": [
+        "DOMAIN-SUFFIX,x.com",
+        "DOMAIN-SUFFIX,twitter.com",
+        "DOMAIN-SUFFIX,t.co",
+        "DOMAIN-SUFFIX,twimg.com",
+        "DOMAIN-SUFFIX,twttr.com",
+        "DOMAIN-SUFFIX,twttr.net",
+        "DOMAIN-SUFFIX,tweetdeck.com",
+        "DOMAIN-SUFFIX,pscp.tv",
         "DOMAIN-SUFFIX,instagram.com",
         "DOMAIN-SUFFIX,cdninstagram.com",
         "DOMAIN-SUFFIX,ig.me",
         "DOMAIN-SUFFIX,instagr.am",
+        "DOMAIN-SUFFIX,igcdn.com",
+        "DOMAIN-SUFFIX,igsonar.com",
+        "DOMAIN-SUFFIX,facebook.com",
+        "DOMAIN-SUFFIX,fbcdn.net",
+        "DOMAIN-SUFFIX,fbsbx.com",
+        "DOMAIN-SUFFIX,fb.com",
+        "DOMAIN-SUFFIX,fb.me",
+        "DOMAIN-SUFFIX,messenger.com",
+        "DOMAIN-SUFFIX,m.me",
+        "DOMAIN-SUFFIX,meta.com",
+        "DOMAIN-SUFFIX,threads.net",
+        "DOMAIN-SUFFIX,threads.com",
+        "DOMAIN-SUFFIX,whatsapp.com",
+        "DOMAIN-SUFFIX,whatsapp.net",
+        "DOMAIN-SUFFIX,wa.me",
         "DOMAIN-SUFFIX,telegram.org",
         "DOMAIN-SUFFIX,t.me",
         "DOMAIN-SUFFIX,tdesktop.com",
         "DOMAIN-SUFFIX,discord.com",
         "DOMAIN-SUFFIX,discordapp.com",
         "DOMAIN-SUFFIX,discordapp.net",
-        "DOMAIN-SUFFIX,twimg.com",
         "DOMAIN-SUFFIX,reddit.com",
         "DOMAIN-SUFFIX,redd.it",
         "DOMAIN-SUFFIX,redditmedia.com",
@@ -628,9 +684,10 @@ def main() -> int:
     parser.add_argument("--single", help="Single node share URI/YAML (not compatible with RouteGuard two-hop)")
     parser.add_argument("--front-name", default="前置节点", help="Name for the front node (default: 前置节点)")
     parser.add_argument("--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)")
-    parser.add_argument("--sub-url", help="Optional regular airport subscription URL for high-traffic secondary group (keeps core traffic on US residential PROXY)")
+    parser.add_argument("--sub-url", help="REQUIRED in standard three-lane mode: regular airport subscription URL for high-traffic secondary group (keeps core traffic on US residential PROXY)")
     parser.add_argument("--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)")
-    parser.add_argument("--sub-categories", default="dev_downloads,gaming,media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: dev_downloads,gaming,media)")
+    parser.add_argument("--sub-categories", default="dev_downloads,gaming,media,social_media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: all 4)")
+    parser.add_argument("--allow-single-group", action="store_true", help="Explicit override ONLY when the user explicitly confirms in writing to skip the regular airport subscription")
     parser.add_argument("--extra-sub-rule", action="append", default=[], help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)")
     parser.add_argument("--extra-sub-file", type=Path, help="File containing newline-separated rules to route to --sub-name (e.g. from scan_split_routing.py --export-sub-rules)")
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Path to base Clash YAML template")
@@ -652,6 +709,9 @@ def main() -> int:
         return 2
     if not args.check_only and not args.output:
         print("錯誤：請指定 --output <輸出路徑> 或使用 --check-only", file=sys.stderr)
+        return 2
+    if not (args.sub_url or "").strip() and not args.allow_single_group:
+        print("錯誤：標準三軌模式必須提供 --sub-url <普通機場訂閱連結>（幫美國家寬分流高流量）；僅在使用者明確書面放棄普通機場分流時才可加 --allow-single-group", file=sys.stderr)
         return 2
 
     nodes = []

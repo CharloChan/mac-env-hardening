@@ -5,15 +5,15 @@ description: >-
   machine: region/timezone lock, Location Services disablement, full-interface IPv6
   blocking, optional 7-layer local Claude Desktop/CLI credential wipe & app uninstall,
   5-layer local app/service/dev-mirror/browser split-routing scan with safe Clash rule
-  injection, single-group Clash Verge Rev TUN mode with anti-leak DoH DNS and 864+
-  strict China whitelist rules, automated Chrome/Google/Meta anti-GeoIP-poisoning
-  (防送中), and Santa + RouteGuard (线路保护) kill switch. Use when configuring a new
-  Mac proxy environment, preventing residential IP GeoIP poisoning (防送中), scanning
+  injection, three-lane Clash Verge Rev TUN mode (US residential PROXY + mandatory
+  regular airport high-traffic offload group + 864+ strict China whitelist rules with
+  anti-leak DoH DNS), automated Chrome/Google/Meta anti-GeoIP-poisoning (防送中),
+  and Santa + RouteGuard (线路保护) kill switch. Use when configuring a new Mac proxy environment, preventing residential IP GeoIP poisoning (防送中), scanning
   installed apps/services/browser domains for Clash split-routing, wiping/uninstalling
   local Claude traces, or auditing a Mac for IP/DNS/IPv6/WebRTC/location leaks.
 ---
 
-# mac-env-hardening（macOS 防洩漏、單組代理、防送中與 Claude 清理總控）
+# mac-env-hardening（macOS 防洩漏、三軌分流代理、防送中與 Claude 清理總控）
 
 > **腳本與文件資源（一律使用相對路徑呼叫內建腳本）**
 > - 全機體檢／驗收：[scripts/audit_env.sh](./scripts/audit_env.sh)
@@ -51,7 +51,7 @@ description: >-
 1. **禁止替代核心代理軟體**：標準代理為 **`Clash Verge Rev`**（`/Applications/Clash Verge.app`）。即使已安裝 `FlClash`、`Clash Party`、`ClashX` 等，未經使用者明確書面指示保留舊代理，嚴禁跳過安裝或以其頂替。
 2. **連續推進鐵律（禁止無故碎停）**：全流程僅設 **3 個合併斷點（`⛔ CHECKPOINT 1 / 2 / 3`；無桌面控制之 Tier 2 另含 1 次 `CHECKPOINT 2.5`）**。只要上一階段實測驗收 `PASS`，**必須在同一回合立刻無縫執行下一階段所有自動步驟，嚴禁停下問「要不要繼續進 Stage X？」**；僅在抵達 `CHECKPOINT`、驗收 `FAIL`、或網頁遇登入／2FA／CAPTCHA 時才停下。
 3. **強制使用內建 7 支腳本（禁止手抄長命令與跳過 5 層掃描）**：
-   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描：靜態軟體／常駐服務／雲盤與 CLI／開發鏡像 ＋ 歷史 `HTTPStorages` 連網套件／網路 CLI／舊代理自訂直連／瀏覽器近 60 天一級網域 ＋ 即時 `lsof` 外連與 Clash UNIX Socket 連線審計；嚴格隱私隔離絕不讀密碼／Cookie／路徑／標題），確認後必用 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒 `GEOIP,CN,DIRECT`）。
+   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描：靜態軟體／常駐服務／雲盤與 CLI／開發鏡像 ＋ 歷史 `HTTPStorages` 連網套件／網路 CLI／舊代理自訂直連／瀏覽器近 60 天一級網域 ＋ 即時 `lsof` 外連與 Clash UNIX Socket 連線審計；嚴格隱私隔離絕不讀密碼／Cookie／路徑／標題），**且必須向使用者取得普通機場訂閱連結與省流分類**，以 `build_clash_profile.py --sub-url ... --extra-direct-file ...` 生成三軌配置（嚴拒 `GEOIP,CN,DIRECT`，嚴禁將核心 AI／Google 帳號分流至機場；僅在使用者明確書面表示「不用普通機場」時才允許 `--allow-single-group`）。
    - Stage 2／Stage 5 系統與 Chrome 策略必跑 `harden_system.sh`；清 Claude 必跑 `claude_clean.sh`；禁裝含 `source-root` 的開發版 `线路保护.app`。
 4. **通用多能力適配（Tier 1 / 2 / 3，詳見 [stage-playbooks.md](./references/stage-playbooks.md)）**：具桌面控制能力的 AI（Tier 1）直接代點一般 App 與主 Chrome 介面、免開 `9222`；無桌面控制（Tier 2）走 `chrome_antipoison.mjs`；遇密碼／Touch ID／未登入／2FA／CAPTCHA 一律停手交由使用者。
 5. **斷點續跑、憑證保護與集中 `sudo`**：中途恢復時先跑 `audit_env.sh`，已 `PASS` 階段自動跳過從首個未過階續跑；絕不回顯密碼／UUID／Token／網址路徑與標題；所有 `sudo` 於 `CHECKPOINT 1` 以 `harden_system.sh --dry-run` 一次預先授權，後續自動執行不再反覆打斷；終端受沙盒限制時須以完整權限執行實測。
@@ -73,7 +73,7 @@ description: >-
 2. **⛔ CHECKPOINT 1（全流程唯一參數、5 層分流與 `sudo` 總確認）**：
    回報掃描摘要（衝突代理、舊 Claude 殘留、5 層軟體／常駐服務／雲盤與 CLI／開發鏡像／瀏覽器高頻站點結果），一次確認（未收到回覆不修改系統；已有選擇題工具優先用卡片）：
    - **① 前置 ＋ 落地節點**（分享連結或 YAML；單節點須明告不相容 RouteGuard）
-   - **②（可選）普通機場訂閱連結（三軌省流分流）**：若想幫昂貴的美國家寬省流量，可額外貼上 1 個普通機場訂閱連結（不提供則維持純單組 `PROXY`），並勾選要分流進 **`日常高流量`** 分組的分類：`dev_downloads`（GitHub/Docker/HuggingFace 大檔下載）、`gaming`（Steam/Epic/Battle.net）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（IG/Telegram/Discord/Reddit）；**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／金融站點由腳本硬鎖定在美區家寬 `PROXY`，絕不分流**。
+   - **② 普通機場訂閱連結 ＋ 省流分類（必問必配，嚴禁跳過！）**：請使用者提供 1 個普通機場訂閱連結（`http://` 或 `https://`），並確認要分流進 **`日常高流量`** 分組替美國家寬省流量的分類（預設全開，可指定增減）：`dev_downloads`（GitHub/Docker/HuggingFace 大檔下載）、`gaming`（Steam/Epic/Battle.net）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（IG/Telegram/Discord/Reddit）。**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／金融／RouteGuard 自檢站由腳本硬鎖定在美區家寬 `PROXY`，絕不分流！** *(除非使用者明確書面表示沒有普通機場並要求改單組，否則不得略過此項。)*
    - **③ 衝突代理處置**（僅偵測到 FlClash 等時必問：停用退出舊代理，統一裝 Clash Verge Rev）
    - **④ 舊 Claude 處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清理`
    - **⑤ 目標時區、防護等級與可選開關**（回覆「全部默認」即可）：時區預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護，可改基礎版）；Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
@@ -85,14 +85,16 @@ description: >-
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history \
      --export-rules /tmp/extra-direct-rules.txt --include recommended,browser_cn
 
-   # 生成配置（若提供普通機場訂閱，追加 --sub-url "<訂閱網址>" --sub-categories "dev_downloads,gaming,media"）
+   # 生成標準三軌配置（必帶 --sub-url 與 --sub-categories；依選擇附加 --no-apple-direct / --no-docker-direct / --no-remote-direct）
    /usr/bin/python3 ./scripts/build_clash_profile.py \
      --front "<前置>" --landing "<落地>" \
+     --sub-url "<普通機場訂閱網址>" \
+     --sub-categories "dev_downloads,gaming,media,social_media" \
      --extra-direct-file /tmp/extra-direct-rules.txt \
      --output "$HOME/Downloads/us-tun-profile.yaml"
    rm -f /tmp/extra-direct-rules.txt
    ```
-4. **Stage 1 門檻（全過立刻進 Stage 2）**：已執行 5 層掃描並獲確認；`build_clash_profile.py` 退出碼 `0` 且完整版 `routeguardCompatible: true`；`~/Downloads/us-tun-profile.yaml` 已生成（權限 `600`）。
+4. **Stage 1 門檻（全過立刻進 Stage 2）**：已執行 3 維度掃描並獲確認；已取得普通機場訂閱與省流分類（`airportSub.enabled: true`）；`build_clash_profile.py` 退出碼 `0` 且完整版 `routeguardCompatible: true`；`~/Downloads/us-tun-profile.yaml` 已生成（權限 `600`）。
 
 ### Stage 2 & Stage 3（Batch 1 續跑）：系統偽裝 ＋ 清舊 Claude ＋ 下載 Clash Verge Rev
 1. 若未裝 Xcode CLT，觸發 `xcode-select --install`（於 `CHECKPOINT 2` 一併點完）。
