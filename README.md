@@ -64,8 +64,8 @@ rm -rf /tmp/mac-env-hardening-repo
 
 - **寬泛喚醒（自動彈出 5 選 1 選單）**：
   > 「執行 `mac-env-hardening`」
-- **新機／舊機全流程配置（模式 A — 直達 Stage 1 → 8 連續推進）**：
-  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 連續自動推進幫我配置這台 Mac：必跑 3 維度軟體／服務／瀏覽器分流掃描，必配普通機場高流量省流分組並安全注入規則，只在 `CHECKPOINT 1/2/3` 停下等我操作，其餘自動步驟請直接連續執行到底不要中途問我要不要繼續。」
+- **通用萬能啟動口令（模式 A — 適用任何全新機或已裝部分軟體的舊機）**：
+  > 「嚴格依照最新版 `mac-env-hardening` Skill 執行模式 A（Stage 1 → Stage 8 全流程）：① 每次回覆最頂部必須先印出 8 階段進度看板（標清 `✅ / ⏭️ / 🔧 / ⏳ / ⏸️ / ⬜ / 🚫`）；② 必跑 3 維度分流掃描並展開具體清單、必配普通機場高流量省流分組、系統時區必須對齊實測出口 IP 所在時區；③ 僅在 `CHECKPOINT 1 / 2 / 3` 停下等我操作，其餘自動步驟請連續推進到底，未完成 Stage 8 `audit_env.sh --strict --check-ip` 驗收前絕不可中途擅自結束。」
 - **僅清理／卸載本地 Claude 痕跡（模式 B）**：
   > 「使用 `mac-env-hardening` 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
 - **僅做唯讀體檢（模式 C）**：
@@ -81,7 +81,7 @@ rm -rf /tmp/mac-env-hardening-repo
 
 ```text
 skills/mac-env-hardening/
-├── SKILL.md                                 # 精簡總控（~175 行）：意圖路由、5 選 1 選單、5 條紅線與 3 斷點連續推進
+├── SKILL.md                                 # 精簡總控（~171 行）：意圖路由、5 選 1 選單、6 條紅線、8 階段進度看板與 3 斷點連續推進
 ├── scripts/
 │   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本（40+ 項檢查）
 │   ├── scan_split_routing.py                # 3 維度全量分流掃描（靜態軟體/服務 ＋ 歷史足跡/瀏覽器/舊代理 ＋ 即時連線審計）
