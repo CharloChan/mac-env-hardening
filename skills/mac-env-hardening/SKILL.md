@@ -76,7 +76,7 @@ description: >-
 - **模式 A（標準全流程 — 預設）**：新機開荒或舊機全面改造，嚴格執行下方 **Stage 1 → Stage 8**。
 - **模式 B（獨立模式：只清理／卸載本地 Claude 資訊）**：使用者僅要求清理／重置本地 Claude 帳號與裝置痕跡時，直接跳至文末「[獨立流程：本地 Claude 7 層殘留掃描與清理](#獨立流程本地-claude-7-層殘留掃描與清理)」。
 - **模式 C（獨立模式：唯讀體檢）**：使用者僅要求檢查現況時，僅執行 `./scripts/audit_env.sh --check-ip` 與 `./scripts/claude_clean.sh --audit`，不修改任何設定。
-- **模式 D（獨立模式：掃描本機軟體與服務並產出分流建議）**：使用者想檢查目前電腦安裝了哪些軟體／開發鏡像需要補充直連規則時，執行 `/usr/bin/python3 ./scripts/scan_split_routing.py` 並依結果產出客製規則。
+- **模式 D（獨立模式：掃描本機軟體、開發鏡像與瀏覽器常用站點並產出分流建議）**：使用者想檢查目前電腦安裝了哪些軟體／常用網站需要補充直連規則時，執行 `/usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history`（僅統計高頻一級網域與次數，絕不讀路徑或標題）並依結果產出客製規則。
 
 ---
 
@@ -84,12 +84,13 @@ description: >-
 
 ### Stage 1：基線體檢 ＋ 本機軟體分流掃描 ＋ 舊代理與 Claude 殘留偵測 ＋ 參數確認 ＋ 生成 Clash 配置檔
 
-1. **先執行三重唯讀基線掃描**（不可跳過）：
+1. **先執行三重唯讀基線掃描**（不可跳過；若使用者希望一併檢索瀏覽器常用站點，加 `--scan-browser-history`，腳本嚴格只統計一級網域與訪問次數、絕不讀取網址路徑／搜尋詞／標題）：
    ```zsh
    ./scripts/audit_env.sh --mode full
    ./scripts/claude_clean.sh --audit
-   /usr/bin/python3 ./scripts/scan_split_routing.py
+   /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history
    ```
+   *(若瀏覽器紀錄受 macOS TCC 限制無法讀取，腳本會自動優雅降級只回報軟體與開發鏡像結果並提示原因，不阻斷流程。)*
 2. **⛔ HARD STOP #1（必須停下來向使用者確認，未收到回覆嚴禁進入 Stage 2！）**：
    向使用者回報體檢摘要（特別標註是否偵測到 **FlClash / Clash Party / ClashX** 等衝突代理軟體、是否偵測到**舊 Claude 本地殘留**、以及**本機已安裝軟體／開發鏡像的分流建議**），並用以下編號清單向使用者確認：
    - **① 前置節點 ＋ 落地節點**：若尚未提供，請使用者貼上分享連結（`vless://` / `ss://` / `trojan://` / `vmess://` / `hy2://` / `socks5://` / `http://`）或 Clash YAML 片段。（若僅有單節點，明確告知不相容 RouteGuard。）
@@ -100,16 +101,17 @@ description: >-
      - **C. 暫不清理**（保留現狀）
    - **④ 目標時區與防護等級**：確認目標時區（預設 `America/Los_Angeles`，後續 Stage 3 會再跟落地 IP 時區核對）與防護等級（預設**完整版**：含 Santa ＋ 線路保護；可改選**基礎版**）。
    - **⑤ 可選開關**（回覆「全部默認」即可）：Apple 服務直連（預設開）、停用系統休眠 `disablesleep 1`（預設開）、遠端控制 UU/ToDesk/向日葵直連（預設開；若 `scan_split_routing.py` 未偵測到 Docker/OrbStack 可主動建議 `--no-docker-direct`）。
-   - **⑥ 本機軟體與服務分流建議確認**（依 `scan_split_routing.py` 結果動態呈現；若為全新機未掃出任何額外建議則註明「無額外待分流軟體，沿用標準白名單」）：
-     - 列出掃出的 **`[2]` 強烈建議直連國內軟體／開發鏡像**（如企業微信、飛書、WPS、網易雲、QQ 音樂、B 站、迅雷、阿里雲盤、豆包、清華／淘寶鏡像源等）與 **`[3]` 權衡項**（如 Steam／CrossOver），並簡要檢視 **`[7]` 其他第三方軟體**有無漏網的國內小眾 App（如網銀助手、證券軟體、公司內網客戶端）。
-     - 同時標註掃出的海外／AI 軟體（如 `Claude`、`ChatGPT`、`Cursor`、`Telegram`）將**維持走 `PROXY` 美國家寬（絕不加入直連）**，且若偵測到 `Tailscale` 則提前提醒關閉其 DNS 接管。
+   - **⑥ 本機軟體、開發服務與瀏覽器高頻站點分流建議確認**（依 `scan_split_routing.py` 結果動態呈現；若為全新機未掃出任何額外建議則註明「無額外待分流軟體／站點，沿用標準白名單」）：
+     - 列出掃出的 **`[2]` 強烈建議直連國內軟體／開發鏡像**（如企業微信、飛書、WPS、網易雲、QQ 音樂、B 站、迅雷、阿里雲盤、夸克、豆包、清華／淘寶鏡像源等）、**`[8]` 瀏覽器近 60 天高頻國內網域**（未收錄在 864 條模板的 `.cn` 或常見國內站點，如銀行／語雀／12306／碼雲／DeepSeek 等）與 **`[3]` 權衡項**（如 Steam／CrossOver），並簡要檢視 **`[7]` 其他第三方軟體**與 **`[8]` 高頻未分類網域**有無漏網的國內小眾 App／公司內網入口。
+     - 同時標註掃出的海外／AI 軟體與網站（如 `Claude`、`ChatGPT`、`Cursor`、`Telegram`、`Google`、`Meta`）將**維持走 `PROXY` 美國家寬（絕不加入直連）**，且若偵測到 `Tailscale` 則提前提醒關閉其 DNS 接管。
      - 請使用者確認：**全部採用建議直連**、**指定勾選／排除項目**，或**只用標準白名單**。
 3. **收到使用者回覆後，立即執行自訂分流匯出（若有）與節點驗證／配置檔生成**：
    ```zsh
-   # 若使用者確認加入本機掃描出的分流建議（可依選擇將 recommended 改為具體 ID，如 wecom,feishu,netease_music）
+   # 若使用者確認加入本機掃描出的分流建議（一併匯出瀏覽器國內高頻站點請用 --include recommended,browser_cn，或指定具體 ID／網域）
    /usr/bin/python3 ./scripts/scan_split_routing.py \
+     --scan-browser-history \
      --export-rules /tmp/extra-direct-rules.txt \
-     --include recommended
+     --include recommended,browser_cn
 
    # 雙跳模式（依使用者選擇附加 --extra-direct-file / --no-apple-direct / --no-docker-direct / --no-remote-direct）
    /usr/bin/python3 ./scripts/build_clash_profile.py \

@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
-"""Read-only scanner that inspects installed macOS apps and developer mirror configs,
-and produces tailored split-routing recommendations for mac-env-hardening.
+"""Read-only scanner that inspects installed macOS apps, developer mirror configs,
+and (optionally) local browser history/bookmarks domains to produce tailored
+split-routing recommendations for mac-env-hardening.
 
-Safety invariants:
+Safety & Privacy invariants:
 - Strictly read-only (unless --export-rules writes a plain rule list to the requested path).
 - NEVER prints API keys, tokens, passwords, or auth credentials from config files.
+- Browser history scan ONLY extracts aggregated registrable domains (eTLD+1) and
+  visit counts — NEVER reads or outputs URL paths, query strings, or page titles.
+- Copies SQLite History DBs to a private temp dir before reading (handles live browser locks)
+  and gracefully handles macOS TCC PermissionError without crashing.
 - NEVER suggests adding overseas/AI services or global GEOIP,CN,DIRECT rules.
 
 Usage:
-  scan_split_routing.py [--json] [--apps-dir DIR]
-  scan_split_routing.py --export-rules /tmp/extra-direct.txt [--include recommended|id1,id2,...]
+  scan_split_routing.py [--scan-browser-history] [--days 60] [--json] [--apps-dir DIR]
+  scan_split_routing.py [--scan-browser-history] --export-rules /tmp/extra-direct.txt [--include recommended,browser_cn|id1,id2,...]
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import plistlib
 import re
-import subprocess
+import shutil
+import sqlite3
+import tempfile
+import time
+import urllib.parse
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 # Built-in apps ALREADY covered by resources/clash-tun-cn-whitelist.yaml
@@ -402,6 +413,335 @@ CN_MIRROR_DOMAINS = {
     "mirrors.sjtug.sjtu.edu.cn": ("上海交大開源鏡像", "DOMAIN-SUFFIX,sjtug.sjtu.edu.cn,DIRECT"),
 }
 
+# Multi-part public suffixes for accurate eTLD+1 extraction (stdlib, zero deps)
+MULTI_PART_TLDS = {
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "mil.cn",
+    "com.hk", "org.hk", "edu.hk", "gov.hk", "net.hk",
+    "com.tw", "org.tw", "edu.tw", "gov.tw", "net.tw",
+    "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp",
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
+    "com.au", "net.au", "org.au", "com.sg", "co.kr", "com.br", "com.mx",
+}
+
+# Known Chinese non-.cn web services frequently visited in browsers
+KNOWN_CN_WEB_SERVICES = {
+    "cmbchina.com": "招商銀行",
+    "ccb.com": "中國建設銀行",
+    "boc.cn": "中國銀行",
+    "bankcomm.com": "交通銀行",
+    "pingan.com": "中國平安",
+    "cgbchina.com.cn": "廣發銀行",
+    "yuque.com": "語雀文件",
+    "flomoapp.com": "flomo 浮墨筆記",
+    "wolai.com": "我來 wolai",
+    "processon.com": "ProcessOn",
+    "lanhuapp.com": "藍湖",
+    "mastergo.com": "MasterGo",
+    "js.design": "即時設計",
+    "modao.cc": "墨刀",
+    "kdocs.cn": "金山文檔",
+    "alipan.com": "阿里雲盤",
+    "aliyundrive.com": "阿里雲盤",
+    "123pan.com": "123 雲盤",
+    "cowtransfer.com": "奶牛快傳",
+    "wenshushu.cn": "文叔叔",
+    "gaoding.com": "稿定設計",
+    "chuangkit.com": "創客貼",
+    "deepseek.com": "DeepSeek",
+    "moonshot.cn": "Kimi / Moonshot",
+    "minimaxi.com": "MiniMax",
+    "baichuan-ai.com": "百川智能",
+    "modelscope.cn": "魔搭社區 ModelScope",
+    "gitee.com": "Gitee 碼雲",
+    "coding.net": "CODING",
+    "cnb.cool": "CNB",
+    "apifox.com": "Apifox",
+    "apipost.cn": "ApiPost",
+    "ximalaya.com": "喜馬拉雅",
+    "hupu.com": "虎撲",
+    "kuaishou.com": "快手",
+    "huya.com": "虎牙直播",
+    "douyu.com": "鬥魚直播",
+    "mgtv.com": "芒果 TV",
+    "dewu.com": "得物",
+    "poizon.com": "得物",
+    "goofish.com": "閒魚",
+    "cainiao.com": "菜鳥裹裹",
+    "zto.com": "中通快遞",
+    "sto.cn": "申通快遞",
+    "jdwl.com": "京東物流",
+    "hellobike.com": "哈囉出行",
+    "fliggy.com": "飛豬旅行",
+    "huazhu.com": "華住會",
+    "dji.com": "大疆 DJI",
+    "oppo.com": "OPPO",
+    "vivo.com": "vivo",
+    "meizu.com": "魅族",
+    "oneplus.com": "一加",
+    "dedao.cn": "得到",
+    "mafengwo.cn": "馬蜂窩",
+    "tapd.cn": "TAPD",
+    "ones.cn": "ONES",
+}
+
+# Overseas / AI / global services that MUST NEVER be recommended for DIRECT
+OVERSEAS_MUST_PROXY_DOMAINS = {
+    "google.com", "googleapis.com", "googleusercontent.com", "gstatic.com", "youtube.com", "youtu.be", "gmail.com",
+    "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "github.com", "githubusercontent.com", "github.io", "gitlab.com",
+    "facebook.com", "instagram.com", "threads.net", "threads.com", "whatsapp.com", "meta.com", "fbcdn.net",
+    "x.com", "twitter.com", "twimg.com", "t.co",
+    "reddit.com", "redd.it", "discord.com", "discordapp.com", "telegram.org", "t.me", "slack.com",
+    "notion.so", "notion.site", "figma.com", "canva.com", "linear.app", "vercel.com", "vercel.app",
+    "cloudflare.com", "workers.dev", "pages.dev", "netlify.app", "supabase.com", "supabase.co",
+    "cursor.com", "cursor.sh", "windsurf.com", "codeium.com", "huggingface.co", "replicate.com",
+    "midjourney.com", "perplexity.ai", "poe.com", "grok.com", "x.ai", "deepseek-overseas.invalid",
+    "netflix.com", "spotify.com", "twitch.tv", "vimeo.com", "pinterest.com", "tiktok.com",
+    "amazon.com", "aws.amazon.com", "apple.com", "icloud.com", "microsoft.com", "live.com", "office.com",
+    "linkedin.com", "medium.com", "substack.com", "wikipedia.org", "wikimedia.org", "archive.org",
+    "stackoverflow.com", "stackexchange.com", "npmjs.com", "npmjs.org", "pypi.org", "brew.sh", "docker.com",
+    "tailscale.com", "stripe.com", "paypal.com", "wise.com", "zoom.us", "dropbox.com", "box.com",
+    "ipinfo.io", "iplark.com", "whoer.net", "browserleaks.com", "ipleak.net", "test-ipv6.com",
+    "steamcommunity.com", "steampowered.com", "epicgames.com", "blizzard.com", "roblox.com",
+    "higgsfield.ai", "runwayml.com", "elevenlabs.io", "suno.com", "klingai.com",
+}
+
+
+def extract_etld1(host: str):
+    """Extract lowercase registrable domain (eTLD+1), filtering out IPs/localhost/internal names."""
+    if not host:
+        return None
+    h = host.strip().lower().rstrip(".")
+    if not h or "." not in h or h.endswith(".local") or h.endswith(".lan") or h.endswith(".internal"):
+        return None
+    try:
+        ipaddress.ip_address(h.strip("[]"))
+        return None
+    except ValueError:
+        pass
+    parts = [p for p in h.split(".") if p]
+    if len(parts) < 2:
+        return None
+    last2 = ".".join(parts[-2:])
+    if last2 in MULTI_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last2
+
+
+def parse_template_domain_coverage(template_path):
+    """Return sets of exact DOMAINs and DOMAIN-SUFFIXes already routed to DIRECT in template."""
+    direct_domains = set()
+    direct_suffixes = set()
+    if not template_path or not Path(template_path).is_file():
+        return direct_domains, direct_suffixes
+    for ln in Path(template_path).read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = ln.strip()
+        if not s.startswith("- "):
+            continue
+        rule = s[2:].strip().strip("'\"")
+        parts = [p.strip() for p in rule.split(",")]
+        if len(parts) < 3:
+            continue
+        rtype, val, target = parts[0].upper(), parts[1].lower(), parts[2].upper()
+        if target != "DIRECT":
+            continue
+        if rtype == "DOMAIN":
+            direct_domains.add(val)
+        elif rtype == "DOMAIN-SUFFIX":
+            direct_suffixes.add(val)
+    return direct_domains, direct_suffixes
+
+
+def is_domain_covered(domain: str, direct_domains: set, direct_suffixes: set) -> bool:
+    if domain in direct_domains or domain in direct_suffixes:
+        return True
+    parts = domain.split(".")
+    for i in range(1, len(parts) - 1):
+        parent = ".".join(parts[i:])
+        if parent in direct_suffixes:
+            return True
+    return False
+
+
+def discover_browser_sources(override_history_paths=None):
+    """Return list of (browser_name, kind ['chromium_history'|'chromium_bookmarks'|'safari_history'], Path)."""
+    if override_history_paths:
+        out = []
+        for raw in override_history_paths:
+            p = Path(raw).expanduser()
+            kind = "chromium_bookmarks" if p.name.lower() == "bookmarks" else ("safari_history" if p.suffix == ".db" else "chromium_history")
+            out.append(("Custom", kind, p))
+        return out
+
+    home = Path.home()
+    sources = []
+    chromium_roots = [
+        ("Google Chrome", home / "Library/Application Support/Google/Chrome"),
+        ("Arc", home / "Library/Application Support/Arc/User Data"),
+        ("Brave", home / "Library/Application Support/BraveSoftware/Brave-Browser"),
+        ("Microsoft Edge", home / "Library/Application Support/Microsoft Edge"),
+        ("Vivaldi", home / "Library/Application Support/Vivaldi"),
+    ]
+    for bname, root in chromium_roots:
+        try:
+            if not root.is_dir():
+                continue
+            entries = list(root.iterdir())
+        except PermissionError:
+            sources.append((bname, "tcc_blocked_dir", root))
+            continue
+        for prof in entries:
+            if not prof.is_dir():
+                continue
+            if prof.name == "Default" or prof.name.startswith("Profile "):
+                hist = prof / "History"
+                bm = prof / "Bookmarks"
+                try:
+                    if hist.is_file():
+                        sources.append((f"{bname} ({prof.name})", "chromium_history", hist))
+                    if bm.is_file():
+                        sources.append((f"{bname} ({prof.name})", "chromium_bookmarks", bm))
+                except PermissionError:
+                    sources.append((f"{bname} ({prof.name})", "tcc_blocked_dir", prof))
+
+    safari_hist = home / "Library/Safari/History.db"
+    try:
+        if safari_hist.is_file():
+            sources.append(("Safari", "safari_history", safari_hist))
+    except PermissionError:
+        sources.append(("Safari", "tcc_blocked_dir", safari_hist))
+
+    return sources
+
+
+def scan_browser_history(days: int = 60, template_path=None, override_history_paths=None):
+    """Privacy-safe local browser history & bookmarks domain aggregator (eTLD+1 + counts only)."""
+    direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
+    sources = discover_browser_sources(override_history_paths)
+
+    domain_visits = defaultdict(int)
+    domain_bookmarks = defaultdict(int)
+    scanned_sources = []
+    tcc_blocked = []
+
+    now_unix = time.time()
+    # Chromium epoch: microseconds since 1601-01-01
+    chrome_cutoff_us = int((now_unix - days * 86400 + 11644473600) * 1_000_000)
+    # Safari CoreData epoch: seconds since 2001-01-01
+    safari_cutoff_sec = (now_unix - days * 86400) - 978307200
+
+    with tempfile.TemporaryDirectory(prefix="mac-hardening-hist-") as tmpdir:
+        os.chmod(tmpdir, 0o700)
+        for idx, (label, kind, path) in enumerate(sources):
+            if kind == "tcc_blocked_dir":
+                tcc_blocked.append({"browser": label, "path": str(path)})
+                continue
+            try:
+                if kind == "chromium_bookmarks":
+                    data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+                    def walk_bm(node):
+                        if isinstance(node, dict):
+                            if node.get("type") == "url" and node.get("url"):
+                                host = urllib.parse.urlparse(node["url"]).hostname
+                                dom = extract_etld1(host)
+                                if dom:
+                                    domain_bookmarks[dom] += 1
+                            for child in node.get("children") or []:
+                                walk_bm(child)
+                    for root_val in (data.get("roots") or {}).values():
+                        walk_bm(root_val)
+                    scanned_sources.append(f"{label} [Bookmarks]")
+                elif kind in ("chromium_history", "safari_history"):
+                    tmp_db = Path(tmpdir) / f"hist_{idx}.sqlite"
+                    shutil.copy2(path, tmp_db)
+                    # Also copy WAL/SHM if present so recent writes are visible
+                    for ext in ("-wal", "-shm"):
+                        side = Path(str(path) + ext)
+                        if side.is_file():
+                            try:
+                                shutil.copy2(side, Path(str(tmp_db) + ext))
+                            except Exception:
+                                pass
+                    conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
+                    try:
+                        cur = conn.cursor()
+                        if kind == "chromium_history":
+                            rows = cur.execute(
+                                "SELECT url, visit_count FROM urls WHERE last_visit_time >= ? AND visit_count > 0",
+                                (chrome_cutoff_us,),
+                            ).fetchall()
+                        else:
+                            rows = cur.execute(
+                                "SELECT hi.url, COUNT(hv.id) FROM history_items hi "
+                                "JOIN history_visits hv ON hi.id = hv.history_item "
+                                "WHERE hv.visit_time >= ? GROUP BY hi.id",
+                                (safari_cutoff_sec,),
+                            ).fetchall()
+                        for url, cnt in rows:
+                            host = urllib.parse.urlparse(url or "").hostname
+                            dom = extract_etld1(host)
+                            if dom:
+                                domain_visits[dom] += int(cnt or 1)
+                    finally:
+                        conn.close()
+                    scanned_sources.append(f"{label} [History]")
+            except PermissionError:
+                tcc_blocked.append({"browser": label, "path": str(path)})
+            except Exception:
+                # Ignore malformed/locked non-permission read failures cleanly
+                continue
+
+    all_doms = set(domain_visits.keys()) | set(domain_bookmarks.keys())
+    already_covered_count = 0
+    recommended_cn = []
+    unclassified_frequent = []
+
+    for dom in all_doms:
+        visits = domain_visits[dom]
+        bms = domain_bookmarks[dom]
+        score = visits + bms * 3
+        if score < 2:
+            continue
+        if is_domain_covered(dom, direct_domains, direct_suffixes):
+            already_covered_count += 1
+            continue
+        if dom in OVERSEAS_MUST_PROXY_DOMAINS:
+            continue
+
+        is_cn_tld = dom.endswith(".cn")
+        cn_label = KNOWN_CN_WEB_SERVICES.get(dom)
+        if is_cn_tld or cn_label:
+            recommended_cn.append({
+                "id": f"web_{dom.replace('.', '_')}",
+                "domain": dom,
+                "label": cn_label or f"中國大陸 .cn 常用網站 ({dom})",
+                "visits": visits,
+                "bookmarks": bms,
+                "score": score,
+                "rule": f"DOMAIN-SUFFIX,{dom},DIRECT",
+            })
+        elif visits >= 5 or bms >= 2:
+            unclassified_frequent.append({
+                "domain": dom,
+                "visits": visits,
+                "bookmarks": bms,
+                "score": score,
+                "candidateRule": f"DOMAIN-SUFFIX,{dom},DIRECT",
+            })
+
+    recommended_cn.sort(key=lambda x: (-x["score"], x["domain"]))
+    unclassified_frequent.sort(key=lambda x: (-x["score"], x["domain"]))
+
+    return {
+        "enabled": True,
+        "daysWindow": days,
+        "scannedSources": scanned_sources,
+        "tccBlocked": tcc_blocked,
+        "alreadyCoveredByTemplateCount": already_covered_count,
+        "recommendedCnDomains": recommended_cn[:30],
+        "unclassifiedFrequentDomains": unclassified_frequent[:15],
+    }
+
 
 def discover_installed_apps(extra_dirs=None):
     """Return dict mapping app bundle filename (e.g. 'Feishu.app') -> full path."""
@@ -475,7 +815,7 @@ def detect_dev_mirrors():
     return list(hits.values())
 
 
-def scan_environment(apps_dirs=None, template_path=None):
+def scan_environment(apps_dirs=None, template_path=None, include_browser_history=False, history_days=60, override_history_paths=None):
     installed = discover_installed_apps(apps_dirs)
     installed_lower = {k.lower(): (k, v) for k, v in installed.items()}
 
@@ -537,12 +877,21 @@ def scan_environment(apps_dirs=None, template_path=None):
     if not has_remote:
         suggested_flags.append("若無使用 UU / ToDesk / 向日葵，可加 --no-remote-direct")
 
+    browser_report = None
+    if include_browser_history:
+        browser_report = scan_browser_history(
+            days=history_days,
+            template_path=template_path,
+            override_history_paths=override_history_paths,
+        )
+
     return {
         "totalAppsScanned": len(installed),
         "builtinDirectCovered": builtin_direct,
         "recommendedDirect": recommended_direct,
         "optionalAsk": optional_ask,
         "devMirrors": dev_mirrors,
+        "browserHistory": browser_report,
         "vpnCoexist": vpn_coexist,
         "mustProxy": must_proxy,
         "unclassifiedThirdParty": unclassified,
@@ -554,6 +903,7 @@ def collect_export_rules(report, include_spec: str):
     tokens = {t.strip().lower() for t in include_spec.split(",") if t.strip()}
     include_all_rec = "recommended" in tokens or "all" in tokens
     include_all_opt = "all" in tokens
+    include_browser_cn = "browser_cn" in tokens or "all" in tokens
     rules = []
     seen = set()
 
@@ -576,6 +926,15 @@ def collect_export_rules(report, include_spec: str):
         if include_all_rec or "mirrors" in tokens or m["id"].lower() in tokens:
             if not m.get("alreadyInTemplate"):
                 add_rule(m["rule"])
+
+    bh = report.get("browserHistory")
+    if bh:
+        for item in bh.get("recommendedCnDomains", []):
+            if include_browser_cn or item["id"].lower() in tokens or item["domain"].lower() in tokens:
+                add_rule(item["rule"])
+        for item in bh.get("unclassifiedFrequentDomains", []):
+            if item["domain"].lower() in tokens:
+                add_rule(item["candidateRule"])
 
     return rules
 
@@ -641,10 +1000,33 @@ def print_human_report(report):
         names = [u["name"].removesuffix(".app") for u in report["unclassifiedThirdParty"]]
         print("  " + ", ".join(names))
 
+    bh = report.get("browserHistory")
+    if bh:
+        print(f"\n[8] 🌐 瀏覽器高頻常用站點分流掃描（近 {bh['daysWindow']} 天 · 僅統計一級網域與次數，不讀路徑／標題）")
+        if bh["scannedSources"]:
+            print(f"  已掃描來源: {', '.join(bh['scannedSources'])}（已有 {bh['alreadyCoveredByTemplateCount']} 個高頻國內網域在模板白名單內）")
+        if bh["tccBlocked"]:
+            blocked_names = ", ".join(sorted({b["browser"] for b in bh["tccBlocked"]}))
+            print(f"  [WARN] 受 macOS 隱私授權 (TCC) 限制無法讀取: {blocked_names}")
+            print("         （如需掃描，請在「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權目前終端後重跑）")
+        if bh["recommendedCnDomains"]:
+            print("  💡 建議補進 DIRECT 的高頻國內網域（.cn 或常見國內服務，模板尚未收錄）：")
+            for item in bh["recommendedCnDomains"]:
+                print(f"    - [{item['id']}] {item['domain']} — {item['label']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
+        elif bh["scannedSources"]:
+            print("  （未發現漏網的高頻國內 .cn / 常見國內服務網域，標準 864 條白名單已完整涵蓋）")
+        if bh["unclassifiedFrequentDomains"]:
+            print("  🔍 其他高頻未分類網域（僅供人工／AI 確認，切勿將海外站點加入 DIRECT）：")
+            for item in bh["unclassifiedFrequentDomains"]:
+                print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
+
     print("\n================================================================")
-    if report["recommendedDirect"] or new_mirrors:
+    has_bh_rec = bool(bh and bh.get("recommendedCnDomains"))
+    if report["recommendedDirect"] or new_mirrors or has_bh_rec:
+        inc = "recommended,browser_cn" if has_bh_rec else "recommended"
+        bh_flag = " --scan-browser-history" if bh else ""
         print(" 匯出建議直連規則範例：")
-        print("   python3 ./scripts/scan_split_routing.py --export-rules /tmp/extra-direct.txt --include recommended")
+        print(f"   python3 ./scripts/scan_split_routing.py{bh_flag} --export-rules /tmp/extra-direct.txt --include {inc}")
         print("   python3 ./scripts/build_clash_profile.py --front ... --landing ... --extra-direct-file /tmp/extra-direct.txt -o ~/Downloads/us-tun-profile.yaml")
     else:
         print(" 本機無額外必補直連規則，可直接使用標準模板生成配置。")
@@ -653,15 +1035,24 @@ def print_human_report(report):
 
 def main() -> int:
     default_tmpl = Path(__file__).resolve().parent.parent / "resources" / "clash-tun-cn-whitelist.yaml"
-    parser = argparse.ArgumentParser(description="Scan installed macOS apps & dev mirrors for Clash split-routing recommendations.")
+    parser = argparse.ArgumentParser(description="Scan installed macOS apps, dev mirrors, and optional browser history for Clash split-routing recommendations.")
     parser.add_argument("--json", action="store_true", help="Output structured JSON report")
     parser.add_argument("--apps-dir", action="append", help="Override Applications directory to scan (repeatable, for testing)")
+    parser.add_argument("--scan-browser-history", action="store_true", help="Also scan Chrome/Arc/Brave/Edge/Safari History & Bookmarks (eTLD+1 domains & counts only; NEVER reads paths/titles)")
+    parser.add_argument("--days", type=int, default=60, help="Lookback window in days for browser history scan (default: 60)")
+    parser.add_argument("--history-file", action="append", help="Override browser History/Bookmarks file path (repeatable, for testing)")
     parser.add_argument("--template", type=Path, default=default_tmpl, help="Clash template YAML to check already-covered rules")
     parser.add_argument("--export-rules", type=Path, help="Write selected extra DIRECT rules to this file (for build_clash_profile.py --extra-direct-file)")
-    parser.add_argument("--include", default="recommended", help="Which rule IDs to export: 'recommended' (default), 'all', or comma-separated IDs (e.g. wecom,feishu,steam)")
+    parser.add_argument("--include", default="recommended", help="Which rule IDs to export: 'recommended' (default), 'recommended,browser_cn', 'all', or comma-separated IDs/domains")
     args = parser.parse_args()
 
-    report = scan_environment(apps_dirs=args.apps_dir, template_path=args.template)
+    report = scan_environment(
+        apps_dirs=args.apps_dir,
+        template_path=args.template,
+        include_browser_history=args.scan_browser_history,
+        history_days=args.days,
+        override_history_paths=args.history_file,
+    )
 
     if args.export_rules:
         rules = collect_export_rules(report, args.include)
