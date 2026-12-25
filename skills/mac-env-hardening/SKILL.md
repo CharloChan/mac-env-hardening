@@ -46,15 +46,36 @@ description: >-
 
 ---
 
-## ⚠️ 5 條不可違反紅線（Hard Contract — 違反即任務失敗）
+## ⚠️ 6 條不可違反紅線（Hard Contract — 違反即任務失敗）
 
 1. **禁止替代核心代理軟體**：標準代理為 **`Clash Verge Rev`**（`/Applications/Clash Verge.app`）。即使已安裝 `FlClash`、`Clash Party`、`ClashX` 等，未經使用者明確書面指示保留舊代理，嚴禁跳過安裝或以其頂替。
-2. **連續推進鐵律（禁止無故碎停）**：全流程僅設 **3 個合併斷點（`⛔ CHECKPOINT 1 / 2 / 3`；無桌面控制之 Tier 2 另含 1 次 `CHECKPOINT 2.5`）**。只要上一階段實測驗收 `PASS`，**必須在同一回合立刻無縫執行下一階段所有自動步驟，嚴禁停下問「要不要繼續進 Stage X？」**；僅在抵達 `CHECKPOINT`、驗收 `FAIL`、或網頁遇登入／2FA／CAPTCHA 時才停下。
-3. **強制使用內建 7 支腳本（禁止手抄長命令與跳過 5 層掃描）**：
-   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描：靜態軟體／常駐服務／雲盤與 CLI／開發鏡像 ＋ 歷史 `HTTPStorages` 連網套件／網路 CLI／舊代理自訂直連／瀏覽器近 60 天一級網域 ＋ 即時 `lsof` 外連與 Clash UNIX Socket 連線審計；嚴格隱私隔離絕不讀密碼／Cookie／路徑／標題），**且必須向使用者取得普通機場訂閱連結與省流分類**，以 `build_clash_profile.py --sub-url ... --extra-direct-file ...` 生成三軌配置（嚴拒 `GEOIP,CN,DIRECT`，嚴禁將核心 AI／Google 帳號分流至機場；僅在使用者明確書面表示「不用普通機場」時才允許 `--allow-single-group`）。
-   - Stage 2／Stage 5 系統與 Chrome 策略必跑 `harden_system.sh`；清 Claude 必跑 `claude_clean.sh`；禁裝含 `source-root` 的開發版 `线路保护.app`。
-4. **通用多能力適配（Tier 1 / 2 / 3，詳見 [stage-playbooks.md](./references/stage-playbooks.md)）**：具桌面控制能力的 AI（Tier 1）直接代點一般 App 與主 Chrome 介面、免開 `9222`；無桌面控制（Tier 2）走 `chrome_antipoison.mjs`；遇密碼／Touch ID／未登入／2FA／CAPTCHA 一律停手交由使用者。
-5. **斷點續跑、憑證保護與集中 `sudo`**：中途恢復時先跑 `audit_env.sh`，已 `PASS` 階段自動跳過從首個未過階續跑；絕不回顯密碼／UUID／Token／網址路徑與標題；所有 `sudo` 於 `CHECKPOINT 1` 以 `harden_system.sh --dry-run` 一次預先授權，後續自動執行不再反覆打斷；終端受沙盒限制時須以完整權限執行實測。
+2. **每次回覆頂置「8 階段進度看板」＋ 禁止半途擅自收尾（最重要）**：
+   - 模式 A 啟動後，**每次回覆最頂部必須先印出下方進度看板**，逐階標明狀態（`✅ 完成`、`⏭️ 已達標跳過`、`🔧 待修復`、`⏳ 進行中`、`⏸️ 等你確認`、`⬜ 待執行`、`🚫 使用者書面放棄`），並在結尾寫明「下一個動作／等待哪個確認」——**絕不讓使用者自己猜做到哪、有沒有結束！**
+   - **唯一完工條件**：全部 8 階段皆為 `✅`／`⏭️`／`🚫`，且 **Stage 8 `audit_env.sh --strict --check-ip` 實測完成**。在完工前，只要非 `CHECKPOINT` 且無 `FAIL`／登入驗證阻擋，**必須同一輪連續推進至下一階段，嚴禁停下來問「要不要繼續？」或擅自只跑一半只讀檢查就結束！**
+3. **強制使用內建 7 支腳本且必須具體展示掃描明細**：
+   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描＋嚴格隱私隔離），**禁止只寫「掃描了 N 款應用」敷衍帶過**，必須逐類列出具體建議清單；**且必須向使用者收集普通機場訂閱連結與省流分類**，以 `build_clash_profile.py --sub-url ... --extra-direct-file ...` 生成三軌配置（嚴拒 `GEOIP,CN,DIRECT`、嚴禁把 AI／Google 帳號分流進機場；僅使用者明確書面放棄普通機場才允許 `--allow-single-group`）。
+   - Stage 2／5 系統與 Chrome 策略必跑 `harden_system.sh`；清 Claude 必跑 `claude_clean.sh`；禁裝含 `source-root` 的開發版 `线路保护.app`。
+4. **時區與出口 IP 必須一致（嚴禁誤導保留錯位時區）**：
+   - 若系統時區（如 `Asia/Taipei`）與實測出口 IP 所在時區（如美國波士頓 `America/New_York` 或洛杉磯 `America/Los_Angeles`）不一致，屬嚴重指紋穿幫與防送中風險（`audit_env.sh --strict --check-ip` 會直接報 `FAIL`）。AI **必須預設建議將系統時區對齊實測出口 IP 時區**，嚴禁向使用者建議「保留台北／北京時區無妨」（除非使用者明確書面堅持放棄對齊並標記 `🚫`）。
+5. **舊機已裝部分組件時，仍必須走完 8 階段補漏（禁止擅自降級成只讀模式）**：
+   - 若目標 Mac 已裝好 Clash / Santa / RouteGuard，已達標階段標記 `⏭️ 已達標跳過`，**但所有未達標／未驗證項（如時區不符、網卡殘留國內靜態 DNS、分流規則未補寫、Google／Meta 防送中未做、Stage 8 `--strict` 未驗收）必須照 8 階段順序逐項修復或由使用者逐條書面標記放棄**，絕不可因「已有環境」就半途停止！
+6. **通用能力適配、憑證保護與集中 `sudo`**：
+   - 依 Tier 1 / 2 / 3 適配（詳見 [stage-playbooks.md](./references/stage-playbooks.md)）：Tier 1 直接操作介面免開 `9222`；Tier 2 走 `chrome_antipoison.mjs`；遇密碼／Touch ID／未登入／2FA／CAPTCHA 一律停手交由使用者。
+   - 絕不回顯密碼／UUID／Token／訂閱網址／網址路徑與標題；全部 `sudo` 於 `CHECKPOINT 1` 以 `harden_system.sh --dry-run` 一次預先授權；終端受沙盒限制時須以完整權限實測。
+
+### 📊 強制進度看板格式（模式 A 每次回覆頂部必附）
+```markdown
+| 階段 | 內容 | 狀態 | 實測說明／下一步 |
+|---|---|---|---|
+| Stage 1 | 三重掃描 ＋ 3 維度分流 ＋ 三軌配置 | ⏸️ / ✅ | 例：已掃 37 App，列出具體建議待確認 |
+| Stage 2 | 系統偽裝（時區對齊出口 IP／IPv6／定位／清 Claude） | ⏭️ / 🔧 / ✅ | 例：時區 Asia/Taipei ≠ 出口 America/New_York，須對齊 |
+| Stage 3 | Clash Verge Rev 純 TUN ＋ 三軌規則生效 | ⏭️ / ⬜ / ✅ | |
+| Stage 4 | 安裝 Chrome ＋ Santa ＋ 獨立版 RouteGuard | ⏭️ / ⬜ / ✅ | |
+| Stage 5 | 防送中（Chrome 定位 ＋ Google ＋ 2026 Meta） | ⬜ / ⏳ / ✅ | Google / Meta 尚未檢查即不可標 ✅ |
+| Stage 6 | Santa 系統擴展 ＋ 完全磁碟取用授權 | ⏭️ / ⬜ / ✅ | |
+| Stage 7 | 線路保護（RouteGuard）`GUARDED` | ⏭️ / ⬜ / ✅ | |
+| Stage 8 | `audit_env.sh --strict --check-ip` 總驗收 | ⬜ / ✅ | **此欄未 ✅ 任務不算完成** |
+```
 
 ---
 
@@ -65,11 +86,12 @@ description: >-
 ### Stage 1：三重掃描（含 5 層分流）＋ 總確認 ＋ 生成配置
 1. **立刻執行三重唯讀掃描**（同步用 `--dry-run` 預覽本次 `sudo` 清單）：
    ```zsh
-   ./scripts/audit_env.sh --mode full
+   ./scripts/audit_env.sh --mode full --check-ip
    ./scripts/claude_clean.sh --audit
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history
    ./scripts/harden_system.sh --all --tz America/Los_Angeles --dry-run
    ```
+   *(若本機已有代理連網，`--check-ip` 會直接抓出實測出口 IP 所在時區，供 `CHECKPOINT 1` 立刻比對是否與系統時區錯位。)*
 2. **⛔ CHECKPOINT 1（全流程唯一參數、5 層分流與 `sudo` 總確認）**：
    回報掃描摘要（衝突代理、舊 Claude 殘留、5 層軟體／常駐服務／雲盤與 CLI／開發鏡像／瀏覽器高頻站點結果），一次確認（未收到回覆不修改系統；已有選擇題工具優先用卡片）：
    - **① 前置 ＋ 落地節點**（分享連結或 YAML；單節點須明告不相容 RouteGuard）

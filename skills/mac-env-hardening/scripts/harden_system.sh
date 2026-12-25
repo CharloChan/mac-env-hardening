@@ -101,11 +101,10 @@ apply_system_hardening() {
     echo "  [INFO] 已依參數略過 pmset disablesleep (--no-disable-sleep)"
   fi
 
-  # 5. Disable IPv6 & all system proxies on every active network service + clear static Wi-Fi DNS
+  # 5. Disable IPv6, all system proxies, and clear domestic static DNS on EVERY active network service (Wi-Fi + wired Ethernet/USB LAN)
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    echo "  [DRY-RUN] 遍歷 networksetup -listallnetworkservices 全部網卡執行:"
-    echo "            -setv6off / -setwebproxystate off / -setsecurewebproxystate off / -setsocksfirewallproxystate off / -setautoproxystate off"
-    echo "  [DRY-RUN] networksetup -setdnsservers \"Wi-Fi\" Empty"
+    echo "  [DRY-RUN] 遍歷 networksetup -listallnetworkservices 全部網卡（含 Wi-Fi 與有線／USB 網卡）執行:"
+    echo "            -setv6off / -setwebproxystate off / -setsecurewebproxystate off / -setsocksfirewallproxystate off / -setautoproxystate off / -setdnsservers Empty"
   else
     local services_out svc count=0
     services_out="$(networksetup -listallnetworkservices 2>&1 || true)"
@@ -120,14 +119,11 @@ apply_system_hardening() {
       networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 || true
       networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 || true
       networksetup -setautoproxystate "$svc" off >/dev/null 2>&1 || true
-      echo "  [OK] 網卡已關閉 IPv6 與系統代理: $svc"
+      networksetup -setdnsservers "$svc" Empty >/dev/null 2>&1 || true
+      echo "  [OK] 網卡已關閉 IPv6／系統代理並清空靜態 DNS: $svc"
       count=$((count + 1))
     done <<< "$(echo "$services_out" | tail -n +2)"
-    if echo "$services_out" | grep -qx "Wi-Fi"; then
-      networksetup -setdnsservers "Wi-Fi" Empty >/dev/null 2>&1 || true
-      echo "  [OK] 已清空 Wi-Fi 靜態 DNS（交由 Clash TUN 接管）"
-    fi
-    echo "  [INFO] 共處理 ${count} 個網路介面"
+    echo "  [INFO] 共處理 ${count} 個網路介面（Wi-Fi ＋ 有線網卡）"
   fi
 }
 

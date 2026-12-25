@@ -88,16 +88,20 @@ for s in sorted(services):
 PY
 }
 
-# Check running Claude-related processes (excluding this script)
+# Check running Claude-related processes (excluding this script; UTF-8 & pipefail safe)
 list_running_claude_procs() {
   local self_pid="$$"
   local parent_pid="$PPID"
-  ps -axo pid=,comm= 2>/dev/null | /usr/bin/python3 - "$self_pid" "$parent_pid" <<'PY'
+  local ps_out
+  ps_out="$(ps -axo pid=,comm= 2>/dev/null || true)"
+  [[ -z "$ps_out" ]] && return 0
+  printf '%s\n' "$ps_out" | /usr/bin/python3 - "$self_pid" "$parent_pid" <<'PY' 2>/dev/null || true
 import re, sys
 skip = {sys.argv[1], sys.argv[2]}
 pat = re.compile(r"(^|/)(Claude|Claude Helper|ClaudeSwitch|claude|claude-switch)(-zh)?(\s|$)|/\.local/share/claude/versions/|/Application Support/Claude/claude-code")
-for line in sys.stdin:
-    parts = line.strip().split(None, 1)
+for raw in sys.stdin.buffer:
+    line = raw.decode("utf-8", errors="replace").strip()
+    parts = line.split(None, 1)
     if len(parts) < 2:
         continue
     pid, comm = parts
