@@ -1,0 +1,91 @@
+# mac-env-hardening
+
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、單組代理環境、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **AI Agent Skill**。
+
+支援跨代理執行（Antigravity、Claude Code、Codex、Cursor、Computer-Use 桌面型 AI 等），內建 **Tier 1 / Tier 2 / Tier 3 通用能力適配** 與 **8 階段嚴格驗收契約（Stage 1 → Stage 8）**。
+
+---
+
+## 核心能力
+
+1. **系統與網路防洩漏（Stage 2）**
+   - 鎖定目標美國時區（預設 `America/Los_Angeles`）、關閉自動依位置設時區、統一語系地區（`en_US` / `US`）
+   - 關閉定位服務、Siri、Apple 個人化廣告、診斷回傳與可選停用系統休眠（`disablesleep 1`）
+   - 全網路介面禁用 IPv6、清空系統代理與國內靜態 DNS
+2. **本地 Claude 6 層清空 ＋ 可選徹底卸載（Stage 1/2 或獨立模式 B）**
+   - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋、Claude Code CLI 狀態與 XDG 快取、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒
+   - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
+3. **Clash Verge Rev 純 TUN ＋ 單一 `PROXY` 分組 ＋ 864 條嚴格國內白名單（Stage 1/3）**
+   - 零依賴節點解析腳本（`vless://`、`ss://`、`trojan://`、`vmess://`、`hy2://`、`socks5://`、`http://` 與 Clash YAML 片段），自動串接 `dialer-proxy` 雙跳鏈路並校驗 RouteGuard 相容性
+   - `PROXY` 單組內同時顯示 `落地节点`（預設選中）與 `前置节点`（方便直接查看與測速）
+   - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + `100.64.0.0/10` Tailscale 放行 + 864 條嚴格國內白名單直連（無全域 `GEOIP,CN,DIRECT`）+ 規則層封鎖 IPv6 與海外 UDP
+4. **Chrome / Google / Meta 防家寬 IP 送中自動加固（Stage 5）**
+   - 系統層封鎖 Chrome WebRTC 非代理 UDP、關閉內建 DoH
+   - **針對非 MDM macOS 忽略 `DefaultGeolocationSetting` 策略的實測解法**：自動直接修改 `chrome://settings/content/location` 為全域封鎖位置並清除舊網站例外
+   - 自動設定 Google 搜尋地區鎖定 `United States`、關閉 `Web & App Activity` 與 `Search Services Personalization`、複核 `Timeline` 關閉
+   - 自動適配 2026 版 Meta 帳號管理中心（Facebook & Instagram），關閉「來自其他商企的動態（Activity from other businesses）」；遇未登入／2FA／reCAPTCHA 自動停手提醒不繞過；全部完成後自動嘗試關閉並驗證釋放 `127.0.0.1:9222` 除錯口
+   - **通用能力適配**：具備桌面控制能力的 AI（Tier 1）直接操作介面免開除錯端口；終端型 AI（Tier 2）自動走內建零依賴 Node.js v22+ CDP 腳本
+5. **底層熔斷保護與全機嚴格驗收（Stage 4/6/7/8）**
+   - 分階段自動下載安裝 Clash Verge Rev、Google Chrome、Santa 與獨立可攜版 [RouteGuard（线路保护）](https://github.com/CharloChan/RouteGuard)
+   - `audit_env.sh --strict` 全機 40+ 項唯讀體檢（含衝突代理檢查、Clash `verge.yaml`/`clash-verge.yaml` 安全不變量、Tailscale DNS 衝突偵測、Santa 與 RouteGuard `GUARDED` 狀態、出口 IP 與時區一致性）
+
+---
+
+## 安裝方式
+
+### 方式 1：使用 `npx skills` 一鍵安裝（推薦）
+
+```zsh
+npx skills add CharloChan/mac-env-hardening
+```
+
+### 方式 2：手動 `git clone` 安裝至本機 Skills 目錄
+
+```zsh
+git clone https://github.com/CharloChan/mac-env-hardening.git /tmp/mac-env-hardening-repo
+mkdir -p ~/.agents/skills
+cp -a /tmp/mac-env-hardening-repo/skills/mac-env-hardening ~/.agents/skills/
+rm -rf /tmp/mac-env-hardening-repo
+```
+
+> 若使用的 AI 代理讀取 `~/.claude/skills/`，將上述 `~/.agents/skills/` 替換為 `~/.claude/skills/` 即可。
+
+---
+
+## 觸發與使用
+
+安裝後直接向你的 AI 代理下達指令即可：
+
+- **新機／舊機全流程配置（推薦口令）**：
+  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 順序幫我配置這台 Mac，不要跳步、不要省略 `HARD STOP`，每個階段結束請輸出實測 `PASS/FAIL`。」
+- **僅清理／卸載本地 Claude 痕跡（模式 B）**：
+  > 「使用 `mac-env-hardening` 的獨立模式 B 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
+- **僅做唯讀體檢（模式 C）**：
+  > 「使用 `mac-env-hardening` 的唯讀模式檢查這台 Mac 是否有 IP / DNS / IPv6 / WebRTC / 定位或舊 Claude 殘留洩漏。」
+
+---
+
+## 倉庫結構
+
+```text
+skills/mac-env-hardening/
+├── SKILL.md                                 # 嚴格 8 階段主流程與 Tier 1/2/3 多能力適配
+├── scripts/
+│   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本
+│   ├── build_clash_profile.py               # 雙跳節點解析、RouteGuard 合規校驗與配置生成
+│   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/Meta 防送中 CDP 腳本
+│   ├── claude_clean.sh                      # 6 層本地 Claude 殘留掃描、安全清空與 --uninstall-apps 卸載
+│   └── download_deps.sh                     # 分階段依賴下載安裝器（含 GitHub 鏡像與 codesign 校驗）
+├── resources/
+│   └── clash-tun-cn-whitelist.yaml          # 去敏單組 TUN + 四層防漏 DoH + 864 條嚴格國內白名單模板
+└── references/
+    └── troubleshooting.md                   # 衝突代理、Tailscale DNS、防送中拉回、CDP 排查與緊急斷網恢復
+```
+
+---
+
+## 安全與合規原則
+
+- 本倉庫**不含**任何節點憑證、私鑰、家寬 IP、個人帳號或私網規則。
+- 所有 `sudo` 提權操作均要求 AI 先列出指令並取得使用者確認。
+- 瀏覽器自動化腳本嚴格遵守安全邊界：絕不輸入密碼、絕不繞過登入牆、2FA、Passkey 或 CAPTCHA。

@@ -1,0 +1,117 @@
+# 常見異常排查與緊急恢復指南
+
+## 0. 本機已安裝 FlClash / Clash Party / ClashX 等其他代理軟體
+- **問題**：如果同時開啟 FlClash 與 Clash Verge Rev，兩者都會搶佔 `198.18.0.1` TUN 路由與 DNS，導致斷網、分流混亂，或讓 RouteGuard 誤綁到非標準客戶端。
+- **處理**：
+  1. 打開原本的 FlClash / Clash Party / ClashX → 關閉 **TUN 模式**、關閉 **系統代理**、關閉 **開機自啟** → `Cmd+Q` 完全退出。
+  2. 確認沒有殘留進程與系統代理：
+     ```zsh
+     pgrep -fi "FlClash|Clash Party|Mihomo Party|ClashX" || echo "已全部退出"
+     scutil --proxy
+     ```
+  3. 再回到 Stage 3 正常安裝並啟用 **Clash Verge Rev**。
+
+## 1. Stage 3 下載 Clash Verge 時 GitHub 連線逾時（尚未有代理）
+- **現象**：新機在國內直連 `api.github.com` 或 `github.com` 逾時，導致 `download_deps.sh clash` 失敗。
+- **處理**：
+  1. 帶 `--mirror` 參數重試（腳本亦會在直連失敗時自動嘗試常見 GitHub 下載加速前綴）：
+     ```zsh
+     ./scripts/download_deps.sh clash --mirror https://gh-proxy.com/
+     ```
+  2. 或由使用者從手機／另一台已翻牆電腦下載 `Clash.Verge_*_aarch64.dmg` 傳到新機後執行：
+     ```zsh
+     ./scripts/download_deps.sh clash --local-dmg /path/to/Clash.Verge_aarch64.dmg
+     ```
+
+## 2. RouteGuard 節點校驗失敗
+- **常見拒絕原因**：
+  - `skip-cert-verify: true` → RouteGuard 強制憑證校驗，必須改為 `false` 並使用有效 TLS／Reality 節點。
+  - `network: ws` 或 `grpc` → RouteGuard 僅支援純 `tcp` 傳輸層（前置額外支援固定單端口 `hysteria2`），不支援 WS / gRPC / smux / 插件。
+  - 只有單一節點 → RouteGuard 強制需要「前置節點 → 落地節點」雙跳結構；若真的只有單節點，只能停留在 Stage 5（Clash TUN + 系統/Chrome 防漏），不啟用 RouteGuard。
+
+## 3. Wi-Fi 系統 DNS 出現 `114.114.114.114`
+- **成因**：部分 Clash Verge 版本在開啟 TUN 時會把 Wi-Fi DNS 設成佔位值，或原本手動填過 `114.114.114.114`。
+- **風險**：平時 TUN 的 `dns-hijack` 會攔截 `:53`，但在 TUN 關閉或 PF 未鎖定時，scoped query 可能直接連去 `114.114.114.114`。
+- **建議處理**：確認 Clash Verge 的「覆寫 DNS」（含全域 `enable_dns_settings` 與新版 v2.5+ 單一配置的 `profile_dns_settings`）皆維持關閉；若要清理 Wi-Fi 靜態 DNS，可執行：
+  ```zsh
+  networksetup -setdnsservers "Wi-Fi" Empty
+  # 或指定為 1.1.1.1（由 TUN 攔截）
+  networksetup -setdnsservers "Wi-Fi" 1.1.1.1
+  ```
+
+## 3.5 Tailscale 或其他第三方 VPN 接管系統 DNS（`100.100.100.100` / 非 Clash `utun*`）
+- **現象**：開啟 Tailscale、Cloudflare WARP、WireGuard 或企業 VPN 後，`scutil --dns` 的主預設 `resolver #1` 被改寫成 `100.100.100.100` 或其他 `utun*` 網卡，導致受保護 App（如 `Claude.app`）載入失敗，或被 RouteGuard `v1.0.5+` 攔截並提示「系統 DNS 被第三方 VPN 接管」。
+- **處理**：
+  1. **Tailscale**：在選單列取消勾選 **「Use Tailscale DNS」**（或執行 `tailscale set --accept-dns=false`），並確認未啟用 **Exit Node**。
+  2. **其他 VPN**：關閉該客戶端的系統 DNS 接管／全域接管功能，或在使用線路保護期間先中斷該 VPN。
+  3. 驗證 `scutil --dns | head -n 15` 主預設 `resolver #1` 回到 `198.18.0.2`（且 `route -n get 198.18.0.2` 指向 Clash `utun`），再點「檢查並啟用」。
+
+## 4. 線路保護（RouteGuard）常見異常與新版操作（v1.0.4～v1.0.9+）
+- **啟動中卡住想中止**：在啟用或復檢期間可直接點介面上的 **「取消」** 按鈕，立即中斷探測並安全退回待命狀態。
+- **Clash 主核心意外退出導致斷網**：`v1.0.4+` 支援在 Clash 核心已退出時手動點 **「暫停保護」** 安全放行防火牆（不影響未手動暫停時的崩潰防漏熔斷）；如按鈕仍無法響應再使用第 6 節離線恢復指令。
+- **Hysteria2 前置報 `301` 認證失敗或休眠喚醒後出口超時**：
+  1. 確認 RouteGuard 已升級至 `v1.0.4+`（喚醒復檢會自動重啟側車清理僵死 QUIC 會話）。
+  2. 若持續報 `301`，優先核對 Hysteria2 前置節點的密碼、端口與服務端存活狀態。
+- **更新受保護 App（如 `Claude.app`）後報「應用完整性異常」**：先點「暫停保護」，重新核對配置後再啟用。
+- **電腦同時存在 `/Applications/线路保护.app` 與 `~/Applications/线路保护.app`**：容易誤開舊版導致點「更新後台」時把後台降級；請完全退出後刪除 `~/Applications/线路保护.app`，全機僅保留 `/Applications/线路保护.app`。
+
+## 5. 插上新網卡（USB 有線網卡 / iPhone USB 熱點）
+- **注意 1（IPv6）**：新出現的網卡預設 `IPv6 = Automatic`，務必補跑：
+  ```zsh
+  networksetup -listallnetworkservices
+  networksetup -setv6off "<新網卡名稱>"
+  ```
+- **注意 2（線路保護）**：保護中切換物理網卡會觸發斷網並凍結受保護目標（防止換網瞬間直連洩漏）；請在「线路保护」中先暫停再重新啟用，即可改綁新網卡。
+
+## 6. 保護異常導致整機斷網：緊急恢復入口
+1. **App 內一鍵恢復**：打開「线路保护」→ `偏好設定 → 通用 → 維護與恢復 → 緊急恢復網路`。
+2. **終端離線恢復**（即使 App 打不開也有效）：
+   ```zsh
+   "/Applications/线路保护.app/Contents/Resources/tools/emergency_recover.command"
+   ```
+3. **完整卸載線路保護**：
+   ```zsh
+   "/Applications/线路保护.app/Contents/Resources/tools/uninstall.command"
+   ```
+
+## 7. 切勿從舊電腦直接複製開發版 `线路保护.app`
+- 若 `线路保护.app/Contents/Resources/tools/source-root` 存在，代表它是開發機本地建置版；拷到新電腦會找不到舊機源碼路徑。
+- 請一律使用 **GitHub Releases 獨立版 DMG**，或在源碼機以 `python3 scripts/build.py --dmg` 重新打包無 `source-root` 的可攜版 DMG。
+
+## 8. 外部瀏覽器必測驗收網站（Stage 8）
+完成全部設定後，在 **Google Chrome** 開啟以下檢測項目確認零洩漏：
+- **Chrome 策略驗證**：網址列輸入 `chrome://policy`（確認 `WebRtcIPHandling`、`DnsOverHttpsMode`、`DefaultGeolocationSetting = 2` 三項皆生效）
+- **出口 IP 與時區對比**：`https://whoer.net/` 或 `https://ipinfo.io/`（確認公網 IP、國家、時區與本機一致）
+- **DNS 洩漏測試**：`https://browserleaks.com/dns` 或 `https://ipleak.net/`（不應出現任何中國大陸／本地運營商 DNS）
+- **WebRTC 洩漏測試**：`https://browserleaks.com/webrtc`（不應出現真實公網或內網 IP）
+- **IPv6 測試**：`https://test-ipv6.com/`（應顯示未偵測到 IPv6）
+
+## 9. 防家寬 IP 送中自查 ＋ 輕微送中拉回方式
+- **判斷是否送中**：訪問 `https://www.google.com/` 自動跳轉 `google.com.hk`、YouTube 提示所在地區不支援 Premium、或 Gemini / Google AI 報 `User location is not supported`。
+- **最常見漏網來源**：
+  1. Chrome 未設 `DefaultGeolocationSetting = 2` 或先前手動點過允許 `google.com` 定位。
+  2. Google 帳號未關閉「時間軸（位置記錄）」（`https://myaccount.google.com/activitycontrols`）。
+  3. 同一顆家寬 IP 被其他未關定位的設備共用，或國內 App 流量誤走家寬未直連。
+- **拉回步驟**：
+  1. 立刻斷開所有可能洩漏定位的設備與 App，確認四層定位（macOS 系統、Chrome 策略、Google 活動記錄、Meta 位置服務）皆關閉。
+  2. 提交 Google 官方 IP 歸屬修正申請表單：
+     `https://support.google.com/websearch/workflow/9308722`
+  3. 在該家寬 IP 的乾淨電腦瀏覽器維持正常美區瀏覽與搜尋（必要時可搭配固定為家寬所在城市座標的虛擬定位，如 `Location Guard` Fixed Location 模式），一般 1～4 週逐步校正。
+
+## 10. 清完本地 Claude 後重新登入仍跳回舊帳號
+- **原因 1（最常見）**：雖然清了本機 6 層（Keychain、Desktop、CLI、HTTPStorages、Caches、Switch），但**系統預設瀏覽器**（Chrome / Safari / Edge）仍留著 `claude.ai`、`anthropic.com`、`console.anthropic.com` 的 Cookie 或舊 Google/Apple SSO 登入態，OAuth 跳轉時直接靜默帶回舊號。
+  - **解法**：清空瀏覽器上述網域的全部 Cookie 與站點資料，或直接建立新的 Chrome Profile 作為專屬登入視窗。
+- **原因 2**：`~/.zshrc` / `~/.zprofile` 裡寫死了舊的 `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN`；重開終端前 `env` 仍會帶出舊值。
+- **原因 3**：刪除 Keychain 後系統記憶體仍快取舊憑證，或先前有背景 Claude 進程沒關乾淨；務必在「所有 Claude 進程退出後」再執行 `claude_clean.sh --clean --yes`，必要時重啟一次 macOS 讓 `securityd` 完全釋放。
+
+## 11. macOS Chrome `DefaultGeolocationSetting` 未出現在 `chrome://policy` 與本機 CDP 連線排查
+- **為何 `WebRtcIPHandling` 與 `DnsOverHttpsMode` 生效，但 `DefaultGeolocationSetting` 在 `chrome://policy` 顯示空白？**
+  - Chromium 在 macOS 透過 `PolicyLoaderMac` 檢查 `CFPreferencesAppValueIsForced`：用終端 `defaults write com.google.Chrome` 寫入的鍵因沒有企業 MDM `.mobileconfig` 描述檔，會被視為 `Recommended`（建議層級）。
+  - `WebRtcIPHandling` 與 `DnsOverHttpsMode` 支援 `Recommended` 因此直接生效；但 `DefaultGeolocationSetting` 與 `GeolocationBlockedForUrls` 在 Chromium 裡屬於 **僅支援 Mandatory** 的策略，非 MDM 機台會被 Chrome 靜默忽略。
+  - **正確解法**：執行 Stage 5 的 `node ./scripts/chrome_antipoison.mjs --apply`，直接透過本機 Chrome CDP 將 `chrome://settings/content/location` 設為「不允許網站查看你的位置」並刪除所有舊允許例外（無須 MDM、立即生效）。
+- **為何 `curl http://127.0.0.1:9222/json/version` 返回 `404` 或讀取 `DevToolsActivePort` 報 `Operation not permitted`？**
+  - 新版 Chrome 透過 `chrome://inspect/#remote-debugging` 開啟的除錯端點預設關閉 HTTP `/json/*` 列表，且 macOS TCC 會攔截終端讀取 `~/Library/Application Support/Google/Chrome/DevToolsActivePort`。
+  - **正確連線方式**：直接用 Node.js v22+ 內建 `WebSocket` 連線 `ws://127.0.0.1:9222/devtools/browser`（`chrome_antipoison.mjs` 已內建此方式，且無須任何 npm 套件）。
+- **本機同時開著測試用 Chrome（帶 `--user-data-dir`）與主 Chrome 怎麼辦？**
+  - `chrome_antipoison.mjs --open-debug` 會自動從 `ps` 過濾掉 `--user-data-dir=` 與子進程，精準鎖定使用者日常登入帳號的主 Chrome PID 開啟除錯頁。
+- **安全提醒**：全部防送中設定跑完後，務必回到 `chrome://inspect/#remote-debugging` **取消勾選**「Allow remote debugging for this browser instance」，關閉本機 `9222` 端口。
