@@ -551,6 +551,8 @@ def main() -> int:
     parser.add_argument("--no-apple-direct", action="store_true", help="Remove Apple/iCloud DIRECT rules")
     parser.add_argument("--no-docker-direct", action="store_true", help="Remove Docker CN DIRECT rules")
     parser.add_argument("--no-remote-direct", action="store_true", help="Remove UURemote/ToDesk/AweSun DIRECT rules")
+    parser.add_argument("--extra-direct", action="append", default=[], help="Additional Clash DIRECT rule (repeatable, e.g. from scan_split_routing.py)")
+    parser.add_argument("--extra-direct-file", type=Path, help="File containing newline-separated Clash DIRECT rules to merge")
     parser.add_argument("--allow-non-routeguard", action="store_true", help="Warn instead of failing on RouteGuard constraints")
     parser.add_argument("--check-only", action="store_true", help="Validate nodes and print sanitized JSON without writing output")
     args = parser.parse_args()
@@ -597,11 +599,47 @@ def main() -> int:
         # while also listing front so Clash Verge UI displays both nodes for visibility & latency tests.
         group_members = [landing["name"], front["name"]]
 
+    # Parse & validate optional extra DIRECT rules (from scan_split_routing.py or user selection)
+    raw_extra_rules = list(args.extra_direct or [])
+    if args.extra_direct_file:
+        ef = args.extra_direct_file.expanduser()
+        if not ef.is_file():
+            print(f"錯誤：找不到自訂分流規則檔 {ef}", file=sys.stderr)
+            return 2
+        for ln in ef.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s.startswith("- "):
+                s = s[2:].strip()
+            raw_extra_rules.append(s)
+
+    validated_extra_proc = []
+    validated_extra_other = []
+    seen_extra = set()
+    for rule in raw_extra_rules:
+        r = rule.strip().strip("'\"")
+        if not r or r in seen_extra:
+            continue
+        upper = r.upper()
+        if upper.startswith("GEOIP,CN,DIRECT") or upper.startswith("MATCH,DIRECT"):
+            errors.append(f"[自訂分流拒絕] 嚴禁加入全域直連規則（違反嚴格白名單防漏設計）：{r}")
+            continue
+        if not (upper.endswith(",DIRECT") or upper.endswith(",DIRECT,NO-RESOLVE")):
+            errors.append(f"[自訂分流拒絕] 僅允許注入 DIRECT 分流規則，收到：{r}")
+            continue
+        seen_extra.add(r)
+        if upper.startswith(("PROCESS-", "AND,((PROCESS-")):
+            validated_extra_proc.append(r)
+        else:
+            validated_extra_other.append(r)
+
     report = {
         "mode": "single-node" if args.single else "two-hop",
         "routeguardCompatible": (not args.single) and (len(errors) == 0) and (len(warnings) == 0),
         "nodes": [sanitize_node_summary(n) for n in nodes],
         "proxyGroupMembers": group_members,
+        "extraDirectRulesAdded": validated_extra_proc + validated_extra_other,
         "warnings": warnings,
         "errors": errors,
     }
@@ -631,9 +669,32 @@ def main() -> int:
         print("錯誤：模板缺少佔位標記", file=sys.stderr)
         return 2
 
+    existing_rules = {
+        ln.strip()[2:].strip().strip("'\"")
+        for ln in template_text.splitlines()
+        if ln.strip().startswith("- ")
+    }
+    proc_to_insert = [r for r in validated_extra_proc if r not in existing_rules]
+    other_to_insert = [r for r in validated_extra_other if r not in existing_rules]
+
+    proc_block = ""
+    if proc_to_insert:
+        proc_block = "  # --- 依本機軟體掃描新增之直連進程 ---\n" + "\n".join(f"  - {r}" for r in proc_to_insert)
+    other_block = ""
+    if other_to_insert:
+        other_block = "\n  # --- 依本機服務掃描新增之直連網域／IP ---\n" + "\n".join(f"  - {r}" for r in other_to_insert)
+
     final_yaml = template_text.replace("# __PROXIES_BLOCK__", proxies_yaml).replace(
         "# __PROXY_GROUP_MEMBERS__", members_yaml
     )
+    if proc_block:
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__", proc_block)
+    else:
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__\n", "").replace("# __EXTRA_DIRECT_PROCESS_RULES__", "")
+    if other_block:
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__", other_block)
+    else:
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__\n", "").replace("# __EXTRA_DIRECT_DOMAIN_RULES__", "")
 
     out_path = args.output.expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
