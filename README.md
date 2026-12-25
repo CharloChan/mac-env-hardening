@@ -58,7 +58,7 @@ rm -rf /tmp/mac-env-hardening-repo
 安裝後直接向你的 AI 代理下達指令即可：
 
 - **新機／舊機全流程配置（推薦口令）**：
-  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 順序幫我配置這台 Mac，不要跳步、不要省略 `HARD STOP`，每個階段結束請輸出實測 `PASS/FAIL`。」
+  > 「請嚴格按照 `mac-env-hardening` Skill 從 Stage 1 到 Stage 8 連續自動推進幫我配置這台 Mac：必跑 5 層軟體／服務／瀏覽器分流掃描並安全注入規則，只在 `CHECKPOINT 1/2/3` 停下等我操作，其餘自動步驟請直接連續執行到底不要中途問我要不要繼續。」
 - **僅清理／卸載本地 Claude 痕跡（模式 B）**：
   > 「使用 `mac-env-hardening` 的獨立模式 B 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
 - **僅做唯讀體檢（模式 C）**：

@@ -40,19 +40,20 @@ description: >-
    - 本流程標準代理軟體為 **`Clash Verge Rev`**（`/Applications/Clash Verge.app`）。
    - **即使目標電腦已安裝 `FlClash`、`Clash Party`、`Mihomo Party`、`Clash Nyanpasu`、`ClashX`、`Surge`、`Shadowrocket` 等其他代理軟體，也嚴禁擅自跳過安裝 Clash Verge Rev 或拿它們直接頂替！**
    - 只有在**使用者明確書面指示**「保留舊代理、不要裝 Clash Verge」時，才允許偏離；否則必須先關閉舊代理的 TUN、系統代理與開機自啟，統一改用 Clash Verge Rev。
-2. **禁止跳過 `⛔ HARD STOP` 決策／安全斷點**：
-   - 凡涉及 **Stage 1 參數確認**、**`sudo`／macOS 管理員密碼／Touch ID 授權**、**帳號登入／密碼／2FA／Passkey／CAPTCHA 安全驗證** 的步驟，**任何 AI 皆必須停下來交由使用者親自確認或完成**；絕不可假設使用者同意、猜測憑證或繞過安全驗證。
-   - 凡標註 **`🤖 GUI 可自動執行`** 的操作（點擊一般 App 介面或操作本機已登入 Chrome），依下方「通用多能力適配原則」自動選擇最省力的執行路徑。
+2. **禁止跳過決策／授權斷點，同時嚴禁在非斷點無故停頓（Continuous Batch Execution）**：
+   - 本流程已將全部人工互動極致壓縮為 **3 個合併斷點（`⛔ CHECKPOINT 1 / 2 / 3`；無桌面控制之 Tier 2 另含 1 次 Chrome 除錯開關 `CHECKPOINT 2.5`）**，涵蓋 Stage 1 參數與 `sudo` 預授權、macOS 系統密碼／Touch ID 授權、帳號登入／2FA／CAPTCHA 安全驗證。
+   - **連續推進鐵律（最重要）**：在每個批次區間內，只要上一階段驗收通過（`PASS`），AI **必須在同一回合內立刻連續執行下一階段的所有自動化命令**，**嚴禁每完成一階段就停下來問「要不要繼續進 Stage X？」或等待使用者催促！** 只有在遇到標記 `⛔ CHECKPOINT`、實測驗收 `FAIL`、或網頁跳出未登入／2FA／CAPTCHA 時才允許停下來等使用者回覆。
 3. **禁止跳步與帶病推進**：
-   - 完整配置必須嚴格按照 **Stage 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8** 順序推進。
-   - **每個階段結束前，AI 必須輸出該階段的實測驗收結果（`PASS` / `FAIL`）**；只要該階段有任何一項驗收門檻未通過，必須立刻停下修復，嚴禁進入下一階段。
+   - 完整配置必須嚴格按照 **Stage 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8** 順序推進（僅在批次內允許連續無縫推進，不改變執行依賴順序）。
+   - **每個階段結束後，AI 必須完成該階段的實測驗收檢查**；通過（`PASS`）即記錄並無縫接續下一階段，在抵達下一個 `⛔ CHECKPOINT` 時一併彙整回報；只要有任何一項驗收 `FAIL`，必須立刻停下修復，嚴禁帶病推進。
    - **絕不可在線路保護啟用後才回頭改 Clash 配置或清理 Claude 檔案**（會觸發防漏斷網或狀態異常）。
-4. **強制使用內建模板與腳本（禁止手寫簡化版 Clash 配置或手拼 rm 指令）**：
+4. **強制使用內建模板與 5 層分流掃描／清理腳本（禁止跳過或手寫）**：
+   - Stage 1 **必須**執行 `./scripts/scan_split_routing.py --scan-browser-history`，完成本機 **5 層全量掃描（已安裝軟體、LaunchAgents/Daemons 常駐服務、CloudStorage 與雲端 CLI、Docker／開發鏡像源、瀏覽器近 60 天一級網域與書籤；嚴格遵守隱私隔離，絕不讀取網址路徑／搜尋詞／標題或任何 Token）**，並將使用者確認的規則透過 `--export-rules` 與 `--extra-direct-file` 安全注入。
    - 生成 Clash 配置**必須**呼叫 `./scripts/build_clash_profile.py`（使用內建 `clash-tun-cn-whitelist.yaml` 模板），嚴禁自行手寫殘缺 YAML 或擅自加上全域 `GEOIP,CN,DIRECT`。
-   - 檢測／清理本地 Claude 殘留**必須**呼叫 `./scripts/claude_clean.sh`（先 `--audit` 展示清單，取得明確確認後才執行 `--clean --yes`）。
-5. **嚴禁洩漏憑證 & 先確認再 `sudo`**：
-   - 回覆使用者時**絕不回顯**節點密碼、UUID、Reality public-key／short-id、完整分享連結或 Keychain／環境變數值。
-   - 執行任何 `sudo` 指令前，必須先列出將執行的指令並取得使用者同意。
+   - 檢測／清理／卸載本地 Claude 殘留**必須**呼叫 `./scripts/claude_clean.sh`（先 `--audit` 展示清單，取得明確確認後才執行 `--clean --yes`）。
+5. **嚴禁洩漏憑證 & 集中預先確認 `sudo`**：
+   - 回覆使用者時**絕不回顯**節點密碼、UUID、Reality public-key／short-id、完整分享連結、瀏覽器網址路徑／標題或 Keychain／環境變數值。
+   - 所有 `sudo` 指令於 **`⛔ CHECKPOINT 1` 一次完整列出並取得使用者預授權**；獲授權後 Stage 2（系統偽裝／休眠／可選卸載系統區 `Claude.app`）與 Stage 4（Santa `.pkg` 安裝）直接連續執行，不再中途反覆中斷詢問。
 6. **獨立安裝包與非沙盒提醒**：
    - 禁止直接從舊開發機拷貝含 `Contents/Resources/tools/source-root` 的 `线路保护.app`，一律使用獨立分發版 DMG。
    - 若當前 AI 終端預設啟用受限沙盒，`audit_env.sh`、`claude_clean.sh`、`scutil`、`networksetup`、`santactl`、`download_deps.sh`、`chrome_antipoison.mjs` 與 `control.sock` 查詢需要完整本機與網路權限（非沙盒執行），不可將受沙盒阻擋的檢查視為通過。
@@ -80,40 +81,46 @@ description: >-
 
 ---
 
-## 8 階段執行流程（模式 A 嚴格依序執行）
+## 8 階段連續推進流程（模式 A — 嚴格順序、極簡 3 次斷點不碎停）
 
-### Stage 1：基線體檢 ＋ 本機軟體分流掃描 ＋ 舊代理與 Claude 殘留偵測 ＋ 參數確認 ＋ 生成 Clash 配置檔
+> **批次連續執行節奏總覽（AI 必須嚴格照此節奏連續衝刺，勿中途碎停）**：
+> - **啟動掃描** → Stage 1 三重掃描（含 5 層分流掃描）→ **`⛔ CHECKPOINT 1`（唯一參數、分流與 `sudo` 總確認）**
+> - **自動衝刺 Batch 1** → 生成 Clash YAML（含客製直連）→ Stage 2 系統偽裝＋關 IPv6＋可選清／卸載 Claude → Stage 3 下載安裝 Clash Verge → **`⛔ CHECKPOINT 2`（一次點完定位開關 ＋ Clash Verge 啟用）**
+> - **自動衝刺 Batch 2** → 驗收 Stage 2+3 並自動對齊時區 → Stage 4 全自動裝 Chrome ＋ Santa `.pkg` ＋ RouteGuard → Stage 5 寫 Chrome 策略並完成 5 項防送中（Tier 1 不中斷直衝；Tier 2 僅停一次 **`⛔ CHECKPOINT 2.5`** 勾選除錯開關，跑完自動關口）→ **`⛔ CHECKPOINT 3`（完整版最後 1 次：一次點完 Santa 兩項授權 ＋ RouteGuard 啟用）**
+> - **自動收官 Batch 3** → 驗收 Stage 6 `preflight.py` → 驗收 Stage 7 `control.sock` → Stage 8 `audit_env.sh --strict --check-ip` 總驗收交付！
 
-1. **先執行三重唯讀基線掃描**（不可跳過；若使用者希望一併檢索瀏覽器常用站點，加 `--scan-browser-history`，腳本嚴格只統計一級網域與訪問次數、絕不讀取網址路徑／搜尋詞／標題）：
+### Stage 1：基線體檢 ＋ 5 層軟體／服務／瀏覽器分流掃描 ＋ 參數與 `sudo` 總確認 ＋ 生成配置
+
+1. **先執行三重唯讀基線掃描**（不可跳過；`scan_split_routing.py --scan-browser-history` 同時涵蓋 5 層：已安裝軟體、LaunchAgents/Daemons、CloudStorage 與雲端 CLI、Docker／開發鏡像源、瀏覽器近 60 天一級網域與書籤，嚴格隱私隔離絕不讀路徑／標題）：
    ```zsh
    ./scripts/audit_env.sh --mode full
    ./scripts/claude_clean.sh --audit
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history
    ```
-   *(若瀏覽器紀錄受 macOS TCC 限制無法讀取，腳本會自動優雅降級只回報軟體與開發鏡像結果並提示原因，不阻斷流程。)*
-2. **⛔ HARD STOP #1（必須停下來向使用者確認，未收到回覆嚴禁進入 Stage 2！）**：
-   向使用者回報體檢摘要（特別標註是否偵測到 **FlClash / Clash Party / ClashX** 等衝突代理軟體、是否偵測到**舊 Claude 本地殘留**、以及**本機已安裝軟體／開發鏡像的分流建議**），並用以下編號清單向使用者確認：
-   - **① 前置節點 ＋ 落地節點**：若尚未提供，請使用者貼上分享連結（`vless://` / `ss://` / `trojan://` / `vmess://` / `hy2://` / `socks5://` / `http://`）或 Clash YAML 片段。（若僅有單節點，明確告知不相容 RouteGuard。）
+   *(若瀏覽器紀錄受 macOS TCC 限制無法讀取，腳本會優雅降級並提示，不阻斷流程。)*
+2. **⛔ CHECKPOINT 1（全流程唯一參數與提權總確認 — 未收到回覆嚴禁修改系統！）**：
+   向使用者回報三重掃描摘要（衝突代理、舊 Claude 殘留、5 層分流掃描結果），並用以下清單一次問齊：
+   - **① 前置節點 ＋ 落地節點**：若尚未提供，請貼上分享連結（`vless://` / `ss://` / `trojan://` / `vmess://` / `hy2://` / `socks5://` / `http://`）或 Clash YAML 片段。（若僅有單節點，明確告知不相容 RouteGuard。）
    - **② 衝突代理處置**（僅在偵測到 FlClash 等軟體時必問）：確認將**停用並退出舊代理**，按標準安裝改用 **Clash Verge Rev**。
-   - **③ 舊 Claude 殘留清理與卸載**（僅在 `claude_clean.sh --audit` 偵測到殘留或已安裝 Claude App/CLI 時必問；全新機 0 殘留且未安裝則註明「無殘留，自動跳過」）：請選擇處理方式：
-     - **A. 只清空帳號與裝置痕跡（保留 App 主程式，方便直接重登新號）**：`--clean --yes --keep-skills`（保留 `~/.claude/skills` 與 `CLAUDE.md`；可加 `--wipe-all` 全清空或 `--keep-switch` 保留切換器）
-     - **B. 清空全部痕跡 ＋ 徹底卸載 Claude App 與 CLI 本體**：`--clean --yes --uninstall-apps`（連同 `Claude.app`、`Claude Switch.app`、原生／Homebrew／npm／pnpm／bun 版 `claude` CLI 一併卸載；可加 `--wipe-all` 連自訂 skills 一併清除）
-     - **C. 暫不清理**（保留現狀）
-   - **④ 目標時區與防護等級**：確認目標時區（預設 `America/Los_Angeles`，後續 Stage 3 會再跟落地 IP 時區核對）與防護等級（預設**完整版**：含 Santa ＋ 線路保護；可改選**基礎版**）。
-   - **⑤ 可選開關**（回覆「全部默認」即可）：Apple 服務直連（預設開）、停用系統休眠 `disablesleep 1`（預設開）、遠端控制 UU/ToDesk/向日葵直連（預設開；若 `scan_split_routing.py` 未偵測到 Docker/OrbStack 可主動建議 `--no-docker-direct`）。
-   - **⑥ 本機軟體、背景服務、開發與雲端服務、以及瀏覽器高頻站點分流建議確認**（依 `scan_split_routing.py` 結果動態呈現；若為全新機未掃出任何額外建議則註明「無額外待分流軟體／服務／站點，沿用標準白名單」）：
-     - 列出掃出的 **`[2]` 強烈建議直連國內軟體／開發鏡像**（含 Docker/OrbStack 鏡像源、npm/pip/uv/conda/cargo/Go/Maven/Gradle/Flutter 鏡像源與國內 Git 託管平台）、**`[5]` 本機常駐服務／雲盤掛載／雲端 CLI**（`LaunchAgents`/`LaunchDaemons` 如 `cloudflared`、`frpc`、向日葵、`CloudStorage` 雲盤、`aliyun`/`tccli`/`volc`/`huaweicloud` vs `aws`/`gcloud`/`gh`/`wrangler`/`vercel`）、**`[8]` 瀏覽器近 60 天高頻國內網域**（未收錄在 864 條模板的 `.cn` 或常見國內站點）與 **`[3]` 權衡項**（如 Steam／CrossOver），並簡要檢視 **`[7]` 其他第三方軟體**與 **`[8]` 高頻未分類網域**有無漏網的國內小眾 App 或公司內網入口。
-     - 同時標註掃出的海外／AI 軟體與網站（如 `Claude`、`ChatGPT`、`Cursor`、`Telegram`、`Google`、`Meta`）將**維持走 `PROXY` 美國家寬（絕不加入直連）**，且若偵測到 `Tailscale` 則提前提醒關閉其 DNS 接管。
-     - 請使用者確認：**全部採用建議直連**、**指定勾選／排除項目**，或**只用標準白名單**。
-3. **收到使用者回覆後，立即執行自訂分流匯出（若有）與節點驗證／配置檔生成**：
+   - **③ 舊 Claude 殘留清理與卸載**（僅在偵測到殘留或已安裝 Claude App/CLI 時必問；全新機 0 殘留則註明自動跳過）：
+     - **A. 只清空帳號與裝置痕跡（保留 App 主程式）**：`--clean --yes --keep-skills`（可加 `--wipe-all` / `--keep-switch`）
+     - **B. 清空全部痕跡 ＋ 徹底卸載 Claude App 與 CLI 本體**：`--clean --yes --uninstall-apps`（連同 `Claude.app`、`Claude Switch.app`、原生／Homebrew／npm／pnpm／bun 版 `claude` CLI 一併卸載）
+     - **C. 暫不清理**
+   - **④ 目標時區與防護等級**：確認目標時區（預設 `America/Los_Angeles`，Stage 3 會自動核對落地 IP 時區）與防護等級（預設**完整版**：含 Santa ＋ 線路保護；可改選**基礎版**）。
+   - **⑤ 可選開關**（回覆「全部默認」即可）：Apple 服務直連（預設開）、停用系統休眠 `disablesleep 1`（預設開）、遠端控制 UU/ToDesk/向日葵直連（預設開；未偵測到 Docker/OrbStack 時建議 `--no-docker-direct`）。
+   - **⑥ 5 層本機分流建議確認**（依 `scan_split_routing.py` 結果動態呈現；全新機無額外項則註明沿用標準 864 條白名單）：
+     - 列出 **`[2]` 國內軟體與開發／Docker 鏡像源**、**`[5]` 本機常駐服務／雲盤／雲端 CLI**、**`[8]` 瀏覽器近 60 天高頻國內網域**與 **`[3]` 權衡項**（如 Steam／CrossOver），並協助檢視 **`[7]` 其他第三方軟體**與 **`[8]` 高頻未分類網域**有無漏網的國內小眾 App／公司內網入口；同時標註海外／AI 軟體將維持走 `PROXY` 絕不直連。
+     - 請確認：**全部採用建議直連**、**指定增刪項目**，或**只用標準白名單**。
+   - **⑦ 全流程 `sudo` 預先授權**：一次列出後續會用到的管理員指令（Stage 2 鎖時區／語系／休眠／可選移除 `/Applications/Claude.app` ＋ Stage 4 `sudo installer -pkg santa-latest.pkg -target /`），確認後後續自動執行不再中途反覆打斷。
+3. **收到回覆後，立刻啟動「自動衝刺 Batch 1」（依序自動執行以下步驟直到 `⛔ CHECKPOINT 2`，中間不要停頓！）**：
    ```zsh
-   # 若使用者確認加入本機掃描出的分流建議（一併匯出瀏覽器國內高頻站點請用 --include recommended,browser_cn，或指定具體 ID／網域）
+   # 若使用者確認加入 5 層掃描出的分流建議（可依選擇調整 --include）
    /usr/bin/python3 ./scripts/scan_split_routing.py \
      --scan-browser-history \
      --export-rules /tmp/extra-direct-rules.txt \
      --include recommended,browser_cn
 
-   # 雙跳模式（依使用者選擇附加 --extra-direct-file / --no-apple-direct / --no-docker-direct / --no-remote-direct）
+   # 生成雙跳配置（依使用者選擇附加 --extra-direct-file / --no-apple-direct / --no-docker-direct / --no-remote-direct）
    /usr/bin/python3 ./scripts/build_clash_profile.py \
      --front "<前置連結或暫存檔路徑>" \
      --landing "<落地連結或暫存檔路徑>" \
@@ -121,12 +128,13 @@ description: >-
      --output "$HOME/Downloads/us-tun-profile.yaml"
    rm -f /tmp/extra-direct-rules.txt
    ```
-   - 若使用者有額外補充小眾國內軟體或網域，可附加 `--extra-direct "<規則>"`（腳本自動校驗僅允許 `DIRECT` 規則且嚴拒全域 `GEOIP,CN,DIRECT`）。
+   - 若使用者有額外補充小眾國內軟體或網域，可附加 `--extra-direct "<規則>"`（嚴拒全域 `GEOIP,CN,DIRECT`）。
    - 若使用者貼上多行 YAML 片段，先寫入權限 `600` 的暫存檔再傳入，生成完立即刪除暫存檔。
-4. **Stage 1 驗收門檻（全過才准進 Stage 2）**：
-   - [ ] 已收到使用者對上述確認項的明確回覆
-   - [ ] `build_clash_profile.py` 退出碼為 `0`；完整版須滿足 `routeguardCompatible: true`（若不合規，**立刻在此要求更換節點**）
-   - [ ] `~/Downloads/us-tun-profile.yaml` 已生成且權限為 `600`
+4. **Stage 1 驗收門檻（全部 `PASS` 立即無縫進入 Stage 2，不要停下來問「要不要繼續」！）**：
+   - [ ] 已執行 `scan_split_routing.py --scan-browser-history` 並向使用者呈現 5 層掃描摘要
+   - [ ] 已收到使用者對 `CHECKPOINT 1` 全部確認項（含 `sudo` 預授權與分流確認）的回覆
+   - [ ] `build_clash_profile.py` 退出碼為 `0`；完整版須滿足 `routeguardCompatible: true`（不合規才停下更換節點）
+   - [ ] `~/Downloads/us-tun-profile.yaml` 已生成（權限 `600`）且已安全注入使用者確認之自訂直連規則（若有）
 
 ---
 
@@ -180,13 +188,12 @@ description: >-
      ```
    - 若 `/Applications/Claude.app` 因權限需 `sudo rm -rf`，腳本會列出精確指令，由 AI 先確認後再提權移除。
    - 若腳本在 `[6]` 報出 Shell 設定檔（如 `~/.zshrc`）寫死了舊 `ANTHROPIC_API_KEY`／`CLAUDE_CODE_OAUTH_TOKEN`，明確提示使用者移除對應行並重開終端。
-5. **⛔ HARD STOP #2（關閉系統定位服務；`🤖 Tier 1 可協助打開並定位開關，遇管理員密碼／Touch ID 交由使用者完成`）**：
-   幫使用者彈出定位設定視窗，完成後再往下驗收：
+5. **自動無縫推進至 Stage 3 下載安裝 Clash Verge，再於「⛔ CHECKPOINT 2」一次讓使用者點完定位與 Clash 啟用**（不要在此單獨停下來浪費一輪對話！先接著跑完 Stage 3 步驟 1–2 下載安裝 Clash Verge Rev，再一併彈出定位視窗與 Clash Verge）：
    ```zsh
    open "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"
    ```
-   → 關閉 **「定位服務」總開關**（並按需決定是否關閉「尋找我的 Mac」）。
-6. **Stage 2 驗收門檻（全過才准進 Stage 3）**：
+   *(若尚未安裝 Xcode CLT，於 `CHECKPOINT 2` 一併請使用者點完安裝。)*
+6. **Stage 2 驗收門檻（於 `CHECKPOINT 2` 使用者回覆後，與 Stage 3 一併實測驗收）**：
    - [ ] `xcode-select -p` 返回 `0`
    - [ ] `swift -e 'import CoreLocation; print(CLLocationManager.locationServicesEnabled())'` 輸出 `false`
    - [ ] `readlink /etc/localtime` 指向 `<TARGET_TZ>` 且 `defaults read /Library/Preferences/com.apple.timezone.auto Active` 為 `0`
@@ -207,16 +214,18 @@ description: >-
    ./scripts/download_deps.sh clash
    ```
    *(若直連與自動鏡像皆逾時，請改用 `--mirror <前綴>` 或請使用者提供本地 DMG 跑 `--local-dmg <路徑>`。)*
-3. **Clash Verge 介面啟用（`🤖 Tier 1 有桌面控制能力可直接代點下列 3 項，僅在安裝服務模式跳出密碼視窗時請使用者授權；Tier 2/3 則為 ⛔ HARD STOP #3 引導使用者點完回覆`）**：
+3. **⛔ CHECKPOINT 2（合併 Stage 2 定位 ＋ Stage 3 Clash Verge 一次點完；`🤖 Tier 1 可代點 Clash Verge 介面，僅遇密碼／定位總開關交由使用者`）**：
    ```zsh
    open -a "Clash Verge"
    ```
-   依序完成以下動作：
-   - **匯入配置**：在「訂閱 / 配置（Profiles）」匯入 `~/Downloads/us-tun-profile.yaml` 並設為啟用。
-   - **系統設定**：開啟 **服務模式（Service Mode）** ＋ **TUN 模式（TUN Mode）**；**關閉**系統代理（System Proxy）、外部控制器（`enable_external_controller`）以及全域與單一配置的覆寫 DNS（`enable_dns_settings` / `profile_dns_settings`）；開啟開機自啟、靜默啟動、切換節點自動斷開舊連線（`auto_close_connection`）。
-   - **代理分組**：確認 `PROXY` 組預設已選中 `落地节点`（同組亦會顯示 `前置节点` 方便確認與測速，日常出口請維持選中 `落地节点`）。
-4. **驗證通過後清理含密碼的暫存 YAML**：確認匯入成功且代理已通後，詢問並刪除 `~/Downloads/us-tun-profile.yaml`。
-5. **Stage 3 驗收門檻（全過才准進 Stage 4）**：
+   向使用者回報 Stage 1–2 自動執行摘要，並請一次點完以下動作後回覆「好了」：
+   - **系統定位**（已彈出視窗）：關閉 **「定位服務」總開關**（若剛觸發 `xcode-select --install` 一併點完）。
+   - **衝突代理**（若有）：退出舊 FlClash / Clash Party / ClashX 並關閉其開機自啟與 TUN。
+   - **Clash Verge 啟用**：匯入 `~/Downloads/us-tun-profile.yaml` 並設為啟用 → 開啟 **服務模式（Service Mode）** ＋ **TUN 模式（TUN Mode）**；**關閉**系統代理（System Proxy）、外部控制器（`enable_external_controller`）以及全域與單一配置的覆寫 DNS（`enable_dns_settings` / `profile_dns_settings`）；開啟開機自啟、靜默啟動、切節點自動斷舊連線（`auto_close_connection`）→ 確認 `PROXY` 組預設已選中 `落地节点`（同組亦顯示 `前置节点` 供查看與測速）。
+4. **收到回覆後，立刻啟動「自動衝刺 Batch 2」（依序驗收 Stage 2+3 → 自動清暫存 YAML → 連續跑完 Stage 4 與 Stage 5，中間絕不碎停！）**：
+   - 先同時驗證 Stage 2 + Stage 3 全部門檻；若 `ipinfo.io` 時區與系統時區不一致，直接以已授權的 `sudo systemsetup -settimezone` 自動對齊！
+   - 驗證通過後自動刪除含密碼的暫存檔 `~/Downloads/us-tun-profile.yaml`，並**立刻直接進入 Stage 4**（不要停下來問「要不要進 Stage 4」）。
+5. **Stage 3 驗收門檻（全過立刻自動進入 Stage 4）**：
    - [ ] `/Applications/Clash Verge.app` 存在且無任何衝突代理進程運行中
    - [ ] `/var/run/clash-verge-service/users/$(id -u)/verge-mihomo.sock` 存在、且 `ifconfig -a` 有 `198.18.0.1` 的 `utun` 介面
    - [ ] `clash-verge.yaml` 通過全部安全不變量檢查（`ipv6: false`、`allow-lan: false`、`find-process-mode: always`、`fake-ip` + `dns-hijack`、`IP-CIDR6,::/0,REJECT`、`NETWORK,udp,REJECT`、無全域 `GEOIP,CN,DIRECT`）
@@ -235,13 +244,12 @@ description: >-
    ./scripts/download_deps.sh post-proxy
    ```
    - 若使用者已自備 `RouteGuard-*-arm64.dmg`，改對 `routeguard` 執行 `./scripts/download_deps.sh routeguard --local-dmg <路徑>`。
-   - **⛔ HARD STOP #4（確認提權安裝 Santa ＋ 確認是否先裝受保護 App）**：
-     取得使用者同意後執行 Santa `.pkg` 安裝：
+   - **自動安裝 Santa `.pkg`（已在 `CHECKPOINT 1` 取得 `sudo` 預授權，此處直接連續執行不中斷！）**：
      ```zsh
      sudo installer -pkg "$HOME/Downloads/santa-latest.pkg" -target /
      ```
-     並提醒使用者：**如果 Stage 7 要用線路保護鎖定 `Claude.app`、`Claude Switch.app`、`claude` CLI 等應用，請趁現在（開啟線路保護前）一併裝好**（先不要在開保護前登入新號）。
-3. **Stage 4 驗收門檻（全過才准進 Stage 5）**：
+     *(若使用者在 `CHECKPOINT 1` 未預先授權 `sudo`，才於此詢問一次。)*
+3. **Stage 4 驗收門檻（全過立刻自動進入 Stage 5，不要停下來問「要不要繼續」！）**：
    - [ ] `/Applications/Google Chrome.app` 存在
    - [ ] *(完整版)* `/Applications/Santa.app` 存在
    - [ ] *(完整版)* `/Applications/线路保护.app` 存在、簽名校驗通過、且**不存在** `Contents/Resources/tools/source-root`
@@ -293,7 +301,7 @@ description: >-
    - **🚀 路徑 A — Tier 1（AI 具備桌面 GUI 控制 / Computer Use 或已連通使用者主 Chrome 工具）**：
      - **無須開啟 `chrome://inspect/#remote-debugging` 與 `9222` 端口**，直接在主 Chrome 開新分頁（不關使用者既有分頁）依序完成上述 5 項並回報實測結果；遇到帳號未登入、2FA 或 CAPTCHA 時停下提醒使用者登入後再繼續。
    - **⚙️ 路徑 B — Tier 2（無桌面 GUI 控制，有本機終端 ＋ Node.js v22+，呼叫內建 CDP 腳本）**：
-     - **⛔ HARD STOP #4.5（開啟本機主 Chrome 遠端除錯開關，等待使用者勾選）**：
+     - **⛔ CHECKPOINT 2.5（僅 Tier 2 需要：開啟本機主 Chrome 遠端除錯開關，等待使用者勾選）**：
        ```zsh
        node ./scripts/chrome_antipoison.mjs --open-debug
        ```
@@ -303,7 +311,7 @@ description: >-
        node ./scripts/chrome_antipoison.mjs --apply --keep-login-tabs
        ```
        *(若 Chrome 跳出「Allow remote debugging」短期授權提示，腳本會等待最多 60 秒讓使用者點允許。)*
-     - **自動安全收尾**：當 `--apply` 全部項目皆已完成且沒有待登入帳號時，腳本會**自動嘗試取消勾選 `chrome://inspect/#remote-debugging` 並實測驗證 `127.0.0.1:9222` 已關閉**（同時關閉臨時分頁）；若遇 Chrome 安全機制禁止透過遠端除錯自關端口，腳本會自動把 `chrome://inspect/#remote-debugging` 切至前景提醒使用者點一下取消勾選。（亦可隨時單獨執行 `node ./scripts/chrome_antipoison.mjs --disable-debug`。）
+     - **自動安全收尾**：當 `--apply` 全部項目皆已完成且沒有待登入帳號時，腳本會**自動嘗試取消勾選 `chrome://inspect/#remote-debugging` 並實測驗證 `127.0.0.1:9222` 已關閉**（同時關閉臨時分頁），隨後**立刻無縫推進至 Stage 6+7 的 `⛔ CHECKPOINT 3`（不中途停頓！）**。若遇 Chrome 安全機制禁止透過遠端除錯自關端口，腳本會將該分頁切至前景並於 `CHECKPOINT 3` 一併提醒取消勾選。
    - **📝 路徑 C — Tier 3（無桌面控制且無 Node.js v22+）**：
      - 列出上述 5 個網址並交由使用者逐項手動完成後回覆確認。
 
@@ -319,9 +327,10 @@ description: >-
 
 ---
 
-### Stage 6：（完整版）集中完成 macOS GUI 系統授權
+### Stage 6 & Stage 7：（完整版）合併一次完成 Santa 系統授權 ＋ 啟用「線路保護（RouteGuard）」
 
-1. **⛔ HARD STOP #5（macOS 系統安全授權；`🤖 涉及 Touch ID / 管理員密碼，任何 AI 皆由使用者授權確認`）**：
+1. **⛔ CHECKPOINT 3（全流程最後 1 次人工操作 — 合併 Stage 6 Santa 授權 ＋ Stage 7 線路保護啟用，不拆成兩次停頓！）**：
+   一次為使用者開啟 Santa 授權設定與「线路保护」App：
    ```zsh
    # 1. 開啟 Santa 端點安全系統擴展（登入項目與延伸功能 → 端點安全延伸功能 → 開啟 Santa）
    open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
@@ -331,30 +340,23 @@ description: >-
 
    # 3. （可選，若啟用閒置自動退出）開啟线路保护「輸入監控」
    open "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-   ```
-2. **使用者回覆完成後，執行前置自檢並嚴格檢查結果**：
-   ```zsh
-   /usr/bin/python3 "/Applications/线路保护.app/Contents/Resources/tools/preflight.py" --json
-   ```
-3. **Stage 6 驗收門檻（全過才准進 Stage 7）**：
-   - [ ] `xcode_clt`、`clash_tun`、`santa_ext`、`santa_fda`、`chrome` 共 5 項全部 `passed: true`
-   - [ ] **`clash_tun.detail` 必須確認是 Clash Verge（`"运行中"`）**，絕不可是 `"FlClash 运行中"` 等其他客戶端 fallback！
 
----
-
-### Stage 7：（完整版）部署並啟用「線路保護（RouteGuard）」
-
-1. **線路保護介面部署（`🤖 Tier 1 有桌面控制能力可直接代點節點綁定、勾選目標與「檢查並啟用」，僅在安裝後台服務輸密碼或未公證首次放行時交由使用者授權；Tier 2/3 則為 ⛔ HARD STOP #6 引導使用者點完回覆`）**：
-   ```zsh
+   # 4. 同時開啟「线路保护」App
    open -a "线路保护"
    ```
-   *(若首次開啟出現未公證提示，請使用者至「系統設定 → 隱私權與安全性」最底部點擊「仍要打開」一次。)*
-   請使用者在 App 內依序操作並回覆「已顯示保護中」：
-   - **安裝後台保護服務**：在「環境準備」點擊 **「安裝後台保護服務」** 並輸入管理員密碼。
+   *(若首次開啟「线路保护」出現未公證提示，請至「系統設定 → 隱私權與安全性」最底部點擊「仍要打開」一次；若要保護 `Claude.app`、`Claude Switch.app`、`claude` CLI 等應用，請趁點啟用前一併確認已安裝完成。)*
+   請使用者一次點完下列動作後回覆「已顯示保護中」（`🤖 Tier 1 有桌面控制能力可代點節點綁定、勾選目標與「檢查並啟用」，僅 Touch ID / 密碼交由使用者`）：
+   - **Santa 授權**：開啟「Santa 端點安全系統擴展」與「完全磁碟取用權限」。
+   - **安裝後台保護服務**：在「线路保护 → 環境準備」點擊 **「安裝後台保護服務」** 並輸入管理員密碼。
    - **綁定雙跳線路**：選定 **前置节点 → 落地节点** → 點 **「檢查配置」** → 核對實測公網 IPv4 正確後儲存。
    - **勾選受保護目標**：勾選要保護的 App／CLI（**切勿**勾選用於自檢的 Google Chrome）。
    - **啟用保護**：點 **「檢查並啟用」**，等待 PF 物理鎖、5 項直連探針、Santa 攔截與無頭 Chrome 自檢全過。
-2. **Stage 7 驗收門檻（全過才准進 Stage 8）**：
+2. **收到回覆後，立刻啟動「自動收官 Batch 3」（連續驗收 Stage 6 → Stage 7 → Stage 8，一氣呵成交付！）**：
+   ```zsh
+   /usr/bin/python3 "/Applications/线路保护.app/Contents/Resources/tools/preflight.py" --json
+   ```
+3. **Stage 6 & Stage 7 驗收門檻（全部 `PASS` 立刻無縫執行 Stage 8！）**：
+   - [ ] `preflight.py --json` 中 `xcode_clt`、`clash_tun`、`santa_ext`、`santa_fda`、`chrome` 共 5 項全部 `passed: true`，且 **`clash_tun.detail` 必須確認是 Clash Verge（`"运行中"`）**，絕不可是 `"FlClash 运行中"` 等其他客戶端 fallback！
    - [ ] 查詢 `/var/run/local.routeguard/control.sock` 確認 `phase == "GUARDED"` 且 `failedChecks` 為空。
 
 ---
