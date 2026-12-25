@@ -275,7 +275,7 @@ run_audit() {
       echo "  [FOUND] $p"
       # Highlight key fingerprint/token files inside Application Support/Claude
       if [[ "$p" == *"/Application Support/Claude" && -d "$p" ]]; then
-        for sub in "Cookies" "config.json" "ccd-ids.json" "cli-session-handles.key" "claude-code-sessions" "local-agent-mode-sessions"; do
+        for sub in "Cookies" "config.json" "config.json.journal" "ccd-ids.json" "cli-session-handles.key" "ant-did" "ant-device-registry.json" "Crashpad" "sentry" "claude-code-sessions" "local-agent-mode-sessions"; do
           [[ -e "$p/$sub" ]] && echo "          └─ 含關鍵殘留: $sub"
         done
       fi
@@ -301,7 +301,7 @@ run_audit() {
       fi
       echo "  [FOUND] $p"
       if [[ "$p" == "$HOME/.claude" && -d "$p" ]]; then
-        for sub in ".claude.json" ".credentials.json" "backups" "telemetry" "statsig" "projects" "history.jsonl"; do
+        for sub in ".claude.json" ".credentials.json" ".oauth_refresh.lock" "backups" "telemetry" "statsig" "stats-cache.json" "projects" "history.jsonl"; do
           [[ -e "$p/$sub" ]] && echo "          └─ 含關鍵殘留: $sub"
         done
       fi
@@ -343,9 +343,9 @@ run_audit() {
       found_total=$((found_total + 1))
     fi
   done
+  local matches=""
   for rc in "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshenv"; do
     [[ ! -f "$rc" ]] && continue
-    local matches
     matches="$(grep -nE '(^|[[:space:]])(export[[:space:]]+)?(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)=' "$rc" 2>/dev/null | cut -d= -f1 || true)"
     if [[ -n "$matches" ]]; then
       echo "  [WARN] Shell 設定檔含 Claude 憑證環境變數 ($rc)："
@@ -395,7 +395,8 @@ run_audit() {
   echo ""
   echo "================================================================"
   echo " 掃描彙總: 偵測到殘留項目數 = ${found_total}"
-  echo " 提醒 [瀏覽器層]: Chrome/Safari 中的 claude.ai / anthropic.com / console.anthropic.com Cookie 請同步清理或換新 Profile"
+  echo " 提醒 [瀏覽器層]: 請同步清理 Chrome/Safari 中 claude.ai、.anthropic.com（ajs_anonymous_id）、portal.anthropic.com（anthropic-device-id / IndexedDB / LocalStorage）、console.anthropic.com 與 Claude 擴展儲存，或建立全新 Chrome Profile"
+  echo " 提醒 [換號防連坐]: 換新號後嚴禁執行 claude --resume（會帶入舊被封號 session_id）；遇 401/429 切勿連續狂點 /login"
   echo "================================================================"
 
   if [[ "$STRICT" -eq 1 && "$found_total" -gt 0 ]]; then

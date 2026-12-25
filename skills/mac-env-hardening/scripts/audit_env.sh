@@ -392,6 +392,10 @@ has_global_geoip = bool(re.search(r"(?m)^\s*-\s*['\"]?GEOIP,CN,DIRECT", text))
 check(not has_global_geoip,
       "clash-verge.yaml: 無全域 GEOIP,CN,DIRECT 兜底（嚴格白名單模式）",
       "clash-verge.yaml: 偵測到全域 GEOIP,CN,DIRECT（違反嚴格白名單防漏設計！）", sev="WARN")
+has_icloud_relay_blk = ("DOMAIN,mask.icloud.com,REJECT" in text and "DOMAIN,mask-h2.icloud.com,REJECT" in text)
+check(has_icloud_relay_blk,
+      "clash-verge.yaml: 已封堵 iCloud 私密中轉 (mask.icloud.com / mask-h2.icloud.com REJECT)",
+      "clash-verge.yaml: 尚未封堵 mask.icloud.com / mask-h2.icloud.com（建議加入 REJECT 並關閉系統 iCloud 私密中轉，避免 Safari/Mail 繞過家寬）", sev="WARN")
 PY
 )"
 else
@@ -538,9 +542,129 @@ else
   fi
 fi
 
+echo ""
+echo "[7] Claude 風控專項檢查（CLI 版本 / 高危額度監控 / 鎖檔）"
+consume_tagged <<< "$(/usr/bin/python3 - <<'PY'
+import os, re, subprocess
+from pathlib import Path
+
+MIN_SAFE_CC = (2, 1, 354)
+
+def parse_ver(s: str):
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", s or "")
+    return tuple(int(x) for x in m.groups()) if m else None
+
+home = Path.home()
+found_cli = False
+
+# 1a. Standalone Claude Code CLI
+cli_candidates = []
+for p in [home / ".local/bin/claude", Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]:
+    if p.exists():
+        cli_candidates.append(p)
+seen_real = set()
+for cli in cli_candidates:
+    try:
+        rp = str(cli.resolve())
+    except Exception:
+        rp = str(cli)
+    if rp in seen_real:
+        continue
+    seen_real.add(rp)
+    found_cli = True
+    try:
+        out = subprocess.run([str(cli), "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        out = ""
+    ver = parse_ver(out) or parse_ver(rp)
+    if ver is None:
+        print(f"INFO|偵測到獨立 Claude Code CLI ({cli})，未能解析版本號")
+    elif ver >= MIN_SAFE_CC:
+        print(f"PASS|獨立 Claude Code CLI 版本安全: {'.'.join(map(str, ver))} (>= 2.1.354)")
+    else:
+        print(f"WARN|獨立 Claude Code CLI 版本偏舊: {'.'.join(map(str, ver))} (< 2.1.354，舊版存在 macOS Keychain 併發刷新與休眠鎖死風險；升級前請先暫停 RouteGuard 再執行 claude update)")
+
+# 1b. Claude Desktop embedded Claude Code CLI
+desk_cc_dir = home / "Library/Application Support/Claude/claude-code"
+if desk_cc_dir.is_dir():
+    try:
+        vers = []
+        for d in desk_cc_dir.iterdir():
+            v = parse_ver(d.name)
+            if v and d.is_dir():
+                vers.append(v)
+        if vers:
+            found_cli = True
+            latest = max(vers)
+            if latest >= MIN_SAFE_CC:
+                print(f"PASS|Claude Desktop 內建 CLI 版本安全: {'.'.join(map(str, latest))} (>= 2.1.354)")
+            else:
+                print(f"WARN|Claude Desktop 內建 CLI 版本偏舊: {'.'.join(map(str, latest))} (< 2.1.354，請更新 Claude.app)")
+    except PermissionError:
+        print("INFO|受沙盒限制無法讀取 ~/Library/Application Support/Claude/claude-code（請於非沙盒複檢）")
+
+if not found_cli:
+    print("INFO|本機未偵測到 Claude Code CLI（略過版本比對）")
+
+# 2. High-risk third-party OAuth quota monitors / polling wrappers
+risk_apps = [
+    ("CodexBar", "CodexBar.app"),
+    ("OpenUsage", "OpenUsage.app"),
+    ("Orca", "Orca.app"),
+    ("ClaudeBar", "ClaudeBar.app"),
+    ("ClaudeMeter", "ClaudeMeter.app"),
+    ("UsageBar", "UsageBar.app"),
+    ("CodeQuota", "CodeQuota.app"),
+    ("QuotaBar", "QuotaBar.app"),
+    ("LimitBar", "LimitBar.app"),
+    ("Throttle", "Throttle.app"),
+    ("Magpie", "Magpie.app"),
+]
+try:
+    ps_txt = subprocess.run(["ps", "-axo", "comm="], capture_output=True, text=True, timeout=4).stdout
+except Exception:
+    ps_txt = ""
+
+hit_risk = 0
+for label, bundle in risk_apps:
+    installed = (Path("/Applications") / bundle).exists() or (home / "Applications" / bundle).exists()
+    running = bool(re.search(rf"(^|/){re.escape(label)}(\.app|$|\s)", ps_txt, re.I | re.M))
+    if running:
+        hit_risk += 1
+        print(f"WARN|偵測到高危第三方額度監控／多開工具運行中: {bundle}（Anthropic 12/14 條款禁止第三方讀取 OAuth 輪詢；請關閉其 Claude 整合並點 Quit Completely 徹底退出，改用官方 /usage）")
+    elif installed:
+        hit_risk += 1
+        print(f"WARN|本機安裝有高危第三方額度監控／多開工具: {bundle}（目前未運行；切勿啟用其 Claude OAuth 自動輪詢）")
+
+if hit_risk == 0:
+    print("PASS|未偵測到高危第三方 Claude 額度監控工具（CodexBar / OpenUsage / Orca / Magpie 等）")
+
+# 3. Claude Switch multi-account sharing caution
+cs_profiles = home / ".claude-switch/profiles"
+if cs_profiles.is_dir():
+    try:
+        profs = [p.name for p in cs_profiles.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        if len(profs) >= 2:
+            print(f"WARN|偵測到 Claude Switch 存有 {len(profs)} 個帳號快照（同機多號共用 Keychain 與設備指紋具連坐風險；任一號異常切勿直接互切，須跑 claude_clean.sh）")
+    except PermissionError:
+        pass
+
+# 4. Stale .oauth_refresh.lock deadlock check
+oauth_lock = home / ".claude/.oauth_refresh.lock"
+if oauth_lock.exists():
+    print("WARN|偵測到殘留鎖檔 ~/.claude/.oauth_refresh.lock（易導致所有請求持續 401 死鎖；請全退 Claude 進程後刪除該鎖檔再單次 /login，切勿連續狂點）")
+else:
+    print("PASS|無殘留 ~/.claude/.oauth_refresh.lock 認證鎖檔")
+
+# 5. ANTHROPIC_BASE_URL telemetry split check
+if os.environ.get("ANTHROPIC_BASE_URL") and os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") != "1":
+    print("WARN|偵測到 ANTHROPIC_BASE_URL 但未設 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1（背景遙測與更新流量仍會直連官方導致特徵割裂）")
+PY
+)"
+
 if [[ "$CHECK_IP" -eq 1 ]]; then
   echo ""
-  echo "[7] 即時外網出口 IP 與時區一致性檢查"
+  echo "[8] 即時外網出口 IP 與時區一致性檢查"
   IP_JSON="$(curl -fsS --max-time 8 https://ipinfo.io/json 2>/dev/null || true)"
   if [[ -n "$IP_JSON" ]]; then
     consume_tagged <<< "$(/usr/bin/python3 - "$IP_JSON" "$CUR_TZ" <<'PY'
@@ -572,7 +696,7 @@ fi
 
 if [[ "$CHECK_CLAUDE_CLEAN" -eq 1 ]]; then
   echo ""
-  echo "[8] 本地 Claude 殘留歸零檢查"
+  echo "[9] 本地 Claude 殘留歸零檢查"
   if [[ -x "$SCRIPT_DIR/claude_clean.sh" ]]; then
     if "$SCRIPT_DIR/claude_clean.sh" --audit --strict >/dev/null 2>&1; then
       ok "本地 6 層 Claude 殘留掃描已歸零（Keychain / Desktop / CLI / 系統快取 / Switch / 環境變數）"

@@ -1,6 +1,6 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.1）**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.2）**。
 
 遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
@@ -24,7 +24,7 @@
      - 確認後透過 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒全域 `GEOIP,CN,DIRECT`）
    - 零依賴節點解析腳本（`vless://`、`ss://`、`trojan://`、`vmess://`、`hy2://`、`socks5://`、`http://` 與 Clash YAML 片段），自動串接 `dialer-proxy` 雙跳鏈路並校驗 RouteGuard 相容性
    - `PROXY` 單組內同時顯示 `落地节点`（預設選中）與 `前置节点`（方便直接查看與測速）
-   - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + `100.64.0.0/10` Tailscale 放行 + 864 條嚴格國內白名單直連（無全域 `GEOIP,CN,DIRECT`）+ 規則層封鎖 IPv6 與海外 UDP
+   - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + `100.64.0.0/10` Tailscale 放行 + 864 條嚴格國內白名單直連（無全域 `GEOIP,CN,DIRECT`）+ 規則層封鎖 IPv6、海外 UDP 與 Apple iCloud 私密中轉（`mask.icloud.com` / `mask-h2.icloud.com`）
 4. **Chrome / Google / Meta 防家寬 IP 送中自動加固（Stage 5）**
    - 系統層封鎖 Chrome WebRTC 非代理 UDP、關閉內建 DoH
    - **針對非 MDM macOS 忽略 `DefaultGeolocationSetting` 策略的實測解法**：自動直接修改 `chrome://settings/content/location` 為全域封鎖位置並清除舊網站例外
@@ -33,7 +33,7 @@
    - **通用能力適配**：具備桌面控制能力的 AI（Tier 1）直接操作介面免開除錯端口；終端型 AI（Tier 2）自動走內建零依賴 Node.js v22+ CDP 腳本
 5. **底層熔斷保護與全機嚴格驗收（Stage 4/6/7/8）**
    - 分階段自動下載安裝 Clash Verge Rev、Google Chrome、Santa 與獨立可攜版 [RouteGuard（线路保护）](https://github.com/CharloChan/RouteGuard)
-   - `audit_env.sh --strict` 全機 40+ 項唯讀體檢（含衝突代理檢查、Clash `verge.yaml`/`clash-verge.yaml` 安全不變量、Tailscale DNS 衝突偵測、Santa 與 RouteGuard `GUARDED` 狀態、出口 IP 與時區一致性）
+   - `audit_env.sh --strict` 全機 45+ 項唯讀體檢（含衝突代理檢查、Clash `verge.yaml`/`clash-verge.yaml` 安全不變量與 iCloud 私密中轉封堵、Tailscale DNS 衝突偵測、Santa 與 RouteGuard `GUARDED` 狀態、**Claude Code CLI `< 2.1.354` 死鎖版本預警、高危第三方額度監控軟體（`CodexBar` / `OpenUsage` / `Orca` / `Magpie` 等）與 `.oauth_refresh.lock` 掃描**、出口 IP 與時區一致性）
 
 ---
 

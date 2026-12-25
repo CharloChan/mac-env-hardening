@@ -108,8 +108,10 @@ proxy-groups:
 # __SUB_PROXY_GROUPS_BLOCK__
 
 rules:
-  # ================= 1. 硬封鎖 IPv6 與局域網直連 =================
+  # ================= 1. 硬封鎖 IPv6、iCloud 私密中轉與局域網直連 =================
   - IP-CIDR6,::/0,REJECT,no-resolve
+  - DOMAIN,mask.icloud.com,REJECT
+  - DOMAIN,mask-h2.icloud.com,REJECT
   - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
   - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
   - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve

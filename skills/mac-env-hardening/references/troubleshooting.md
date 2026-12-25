@@ -115,3 +115,21 @@
 - **本機同時開著測試用 Chrome（帶 `--user-data-dir`）與主 Chrome 怎麼辦？**
   - `chrome_antipoison.mjs --open-debug` 會自動從 `ps` 過濾掉 `--user-data-dir=` 與子進程，精準鎖定使用者日常登入帳號的主 Chrome PID 開啟除錯頁。
 - **安全提醒**：全部防送中設定跑完後，務必回到 `chrome://inspect/#remote-debugging` **取消勾選**「Allow remote debugging for this browser instance」，關閉本機 `9222` 端口。
+
+## 12. Claude Code / macOS 高頻防封避坑手冊（2026 年 12 月實證）
+1. **Claude Code CLI 務必升級至 `v2.1.354+`（建議 `2.1.358+`）**：
+   - 舊版（如 `2.1.332`～`2.1.348`）存在 macOS Keychain 併發刷新死鎖、休眠喚醒掉登、合蓋整夜重發長請求及殘留 `~/.claude/.oauth_refresh.lock` 引發持續 401 等問題；且 `2.1.354` 起新增發送 `anthropic-client-timezone` 請求頭，系統時區必須與出口 IP 一致。
+   - **升級前先暫停 RouteGuard**：若 `claude` CLI 在 RouteGuard 受保護清單內，務必先在「线路保护」點「暫停保護」→ 執行 `claude update` → 再點「檢查並啟用」。
+   - **掉登／401／429 急救紀律**：切勿恐慌連續狂點 `/login`！正確步驟：全退終端／IDE／桌面端 → `claude update` → 刪除殘留 `~/.claude/.oauth_refresh.lock` → 僅執行一次 `/login`。
+2. **停用第三方 OAuth 額度監控與多開套殼（Anthropic 12/14 條款紅線）**：
+   - 嚴禁讓 **`CodexBar`、`OpenUsage`、`Orca`** 等工具自動讀取 Keychain / `.credentials.json` 輪詢 `api.anthropic.com/api/oauth/usage`（`Orca` 預設開啟且走 Electron `net.fetch` 容易繞過終端代理，普通關閉不會停，必須點 **`Quit Completely`**）；查看額度一律改用官方內建 `/usage` 或 `/statusline`。
+   - 嚴禁將個人 Pro / Max / Ultra 消費級訂閱 OAuth Token 接入 **`sub2api`、OpenClaw、OpenCode、Cline、Roo Code** 等第三方中轉或套殼工具（第三方工具僅限使用按量計費的官方 `ANTHROPIC_API_KEY`）。
+   - 嚴禁透過腳本或讓模型自主在循環中批量呼叫 `claude` CLI / TUI。
+3. **封堵蘋果生態與移動端漏點**：
+   - 關閉系統 **iCloud 私密中轉（Private Relay）** 與 Safari/Mail「隱藏 IP 位址」，並在 Clash 規則封堵 `mask.icloud.com` / `mask-h2.icloud.com`（本 Skill 模板已內建），防止流量繞過家寬走 Cloudflare/Akamai 共享中繼 IP。
+   - 日常避免在手機安裝或登入 Claude 官方 App（移動端內含 347 條設備／代理／GPU 採集器，遠重於 Mac CLI）；若為 App Store 訂閱必須使用 iPhone，務必關閉系統定位、iCloud 私密中轉與 Wi-Fi「限制 IP 位址追蹤」。
+   - 所有關聯 Claude 的驗證／申訴郵件（含追蹤像素），**僅於已走美國家寬 TUN 的 Mac Chrome 中開啟**。
+4. **換號防連坐與 Tailscale 隔離**：
+   - 換新號前須完整執行 `claude_clean.sh --clean --yes` 清零 Keychain、`ant-did`、`ant-device-registry.json`、`~/.claude/telemetry`（防補發舊失敗遙測）與瀏覽器 `.anthropic.com`（`ajs_anonymous_id`）/`portal.anthropic.com`（`anthropic-device-id` / IndexedDB / LocalStorage）。
+   - **換新號後嚴禁執行 `claude --resume`**，避免把舊被封號的 `session_id` 帶入新號觸發連坐；亦避免使用同機多號切換器在異常後直接互切。
+   - 若多台機器以 **Tailscale** 互聯跑 Agent，除關閉 MagicDNS 與 Exit Node 外，應於 Tailscale 控制台配置 **ACL** 隔離測試機與存放憑證的主力機。

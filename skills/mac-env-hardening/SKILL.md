@@ -48,7 +48,7 @@ description: >-
   2. **僅防家寬 IP 送中（模式 E）** *(Chrome 真封鎖定位 ＋ Google ＋ Meta 自動加固)*
   3. **僅 3 維度本機分流掃描（模式 D）** *(靜態軟體與服務 ＋ 歷史足跡與瀏覽器 ＋ 即時連線審計)*
   4. **僅清空／卸載本地 Claude（模式 B）** *(6 層憑證與裝置 ID 歸零，可選徹底卸載 App/CLI)*
-  5. **僅全機唯讀體檢（模式 C）** *(零修改檢查 IP/DNS/IPv6/WebRTC/定位/衝突代理/Claude 殘留)*
+  5. **僅全機唯讀體檢（模式 C）** *(零修改檢查 IP/DNS/IPv6/WebRTC/定位/衝突代理/Claude CLI 版本與高危額度監控/殘留)*
 
 ---
 
@@ -174,4 +174,4 @@ description: >-
    ```zsh
    ./scripts/audit_env.sh --mode full --strict --expected-tz "<TARGET_TZ>" --check-ip
    ```
-2. 輸出完整驗收摘要與 3 項交付備忘（外測 4 連結、離線恢復指令 `emergency_recover.command`、日常維護規則，見 [stage-playbooks.md](./references/stage-playbooks.md) 與 [troubleshooting.md](./references/troubleshooting.md)）。
+2. 輸出完整驗收摘要與交付備忘（外測 4 連結、離線恢復指令 `emergency_recover.command`、Claude 防封紅線：CLI `≥ 2.1.354`、停用 `CodexBar/OpenUsage/Orca` 等 OAuth 輪詢、禁 `claude --resume` 跨號、關 iCloud 私密中轉，詳見 [stage-playbooks.md](./references/stage-playbooks.md) 與 [troubleshooting.md](./references/troubleshooting.md)）。

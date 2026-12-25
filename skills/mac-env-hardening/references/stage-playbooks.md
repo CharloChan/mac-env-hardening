@@ -55,7 +55,7 @@ open -a "Clash Verge"
 - **Tier 3（路徑 C）**：提供 5 個網址由使用者逐項點擊確認。
 
 ### 補充紀律（特別是剛清過舊 Claude 的電腦）
-- 清除 Chrome 中 `claude.ai`、`anthropic.com`、`console.anthropic.com`、`platform.claude.com` 的 Cookie 與站點資料（**最佳實踐：建立全新獨立 Chrome Profile 專供美區帳號與 OAuth 登入**）。
+- 清除 Chrome 中 `claude.ai`、`.anthropic.com`（`ajs_anonymous_id`）、`portal.anthropic.com`（`anthropic-device-id` / IndexedDB / LocalStorage）、`console.anthropic.com`、`platform.claude.com` 與 Claude 擴展的 Cookie 與站點資料（**最佳實踐：建立全新獨立 Chrome Profile 專供美區帳號與 OAuth 登入**）；換新號後切勿執行 `claude --resume`。
 - 避免將綁有 `+86` 手機或中國區付款資料的舊 Google 帳號重度綁定於此美區家寬 IP。
 
 ---
