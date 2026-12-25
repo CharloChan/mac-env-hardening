@@ -15,6 +15,12 @@ description: >-
 
 # mac-env-hardening（macOS 防洩漏、三軌分流代理、防送中與 Claude 清理總控）
 
+> **⚡ 自動生效執行指令（載入本 Skill 即自動生效，使用者只需說「使用 mac-env-hardening 執行流程」即可，無須額外交代）**
+> 1. **每次回覆頂置 8 階段進度看板**（模式 A 啟動後，每輪必先印出 `✅ / ⏭️ / 🔧 / ⏳ / ⏸️ / ⬜ / 🚫` 看板，結尾註明下一步）。
+> 2. **三軌與 3 維度必做**：Stage 1 必跑 `scan_split_routing.py --scan-browser-history` 並展開具體明細；必配普通機場高流量省流分組；系統時區必須對齊實測出口 IP 時區（嚴禁建議保留錯位時區）。
+> 3. **連續推進不碎停**：只在 `CHECKPOINT 1 / 2 / 3`（Tier 2 另含 `2.5`）停下等使用者操作，其餘自動步驟同一回合一路執行到底，絕不中途問「要不要繼續」。
+> 4. **唯一完工標準**：無論全新機或已裝部分軟體的舊機，未完成全部 8 階段補漏與 Stage 8 `audit_env.sh --strict --check-ip` 驗收前，絕不可中途擅自結束！
+
 > **腳本與文件資源（一律使用相對路徑呼叫內建腳本）**
 > - 全機體檢／驗收：[scripts/audit_env.sh](./scripts/audit_env.sh)
 > - 3 維度全量分流掃描（靜態／歷史／實況）：[scripts/scan_split_routing.py](./scripts/scan_split_routing.py)
@@ -23,7 +29,7 @@ description: >-
 > - 本地 Claude 6 層清空與卸載：[scripts/claude_clean.sh](./scripts/claude_clean.sh)
 > - 本機 Chrome/Google/Meta 防送中 CDP：[scripts/chrome_antipoison.mjs](./scripts/chrome_antipoison.mjs)
 > - 分階段依賴下載安裝：[scripts/download_deps.sh](./scripts/download_deps.sh)
-> - 單組 TUN + 864 條白名單模板：[resources/clash-tun-cn-whitelist.yaml](./resources/clash-tun-cn-whitelist.yaml)
+> - TUN + 三軌分流 + 864 條白名單模板：[resources/clash-tun-cn-whitelist.yaml](./resources/clash-tun-cn-whitelist.yaml)
 > - 詳細介面操作與獨立模式手冊：[references/stage-playbooks.md](./references/stage-playbooks.md)
 > - 異常排查與緊急恢復：[references/troubleshooting.md](./references/troubleshooting.md)
 
@@ -32,15 +38,15 @@ description: >-
 ## 0. 意圖直達路由 ＋ 模糊喚醒選單
 
 - **明確意圖 → 直接跳轉執行，不要多問選單**：
-  - 配置新機／改造全套環境、或提供前置＋落地節點 → **模式 A（下方 Stage 1 → Stage 8）**
+  - 說「使用 `mac-env-hardening` 執行流程／走全流程」、配置新機／改造全套環境、或提供前置＋落地節點 → **模式 A（下方 Stage 1 → Stage 8）**
   - 只清／重置／卸載本地 Claude → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 B**
   - 只檢查現況／唯讀體檢 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 C**
   - 只掃描本機軟體／服務／瀏覽器補分流建議 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 D**
   - 只跑 Chrome / Google / Meta 防家寬 IP 送中 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 E**
-- **寬泛喚醒**（使用者僅說「執行 `mac-env-hardening`」「幫我處理這台電腦」等未指明任務）→ **先展示 5 選 1 選單**（若當前 AI 環境具備原生選擇題工具如 `ask_question` / `AskUserQuestion`，優先使用卡片並把第 1 項標為推薦；否則輸出編號清單）：
-  1. **全流程配置（模式 A · Stage 1 → 8）** *(推薦 — 新機開荒或舊機完整加固)*
+- **寬泛喚醒**（使用者僅說「`mac-env-hardening`」「打開這個 skill」「看看有哪些功能」等未指明任務）→ **先展示 5 選 1 選單**（若當前 AI 環境具備原生選擇題工具如 `ask_question` / `AskUserQuestion`，優先使用卡片並把第 1 項標為推薦；否則輸出編號清單）：
+  1. **全流程配置（模式 A · Stage 1 → 8）** *(推薦 — 新機開荒或舊機完整補漏加固)*
   2. **僅防家寬 IP 送中（模式 E）** *(Chrome 真封鎖定位 ＋ Google ＋ Meta 自動加固)*
-  3. **僅 5 層本機分流掃描（模式 D）** *(掃描已安裝軟體／常駐服務／開發鏡像／瀏覽器高頻站點)*
+  3. **僅 3 維度本機分流掃描（模式 D）** *(靜態軟體與服務 ＋ 歷史足跡與瀏覽器 ＋ 即時連線審計)*
   4. **僅清空／卸載本地 Claude（模式 B）** *(6 層憑證與裝置 ID 歸零，可選徹底卸載 App/CLI)*
   5. **僅全機唯讀體檢（模式 C）** *(零修改檢查 IP/DNS/IPv6/WebRTC/定位/衝突代理/Claude 殘留)*
 
