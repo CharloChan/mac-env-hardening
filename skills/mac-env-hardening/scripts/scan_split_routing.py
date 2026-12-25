@@ -1378,7 +1378,7 @@ def detect_clash_live_connections(template_path=None, sock_override=None):
             continue
 
         if is_direct:
-            if dom in OVERSEAS_MUST_PROXY_DOMAINS:
+            if dom in OVERSEAS_MUST_PROXY_DOMAINS and not is_domain_covered(dom, direct_domains, direct_suffixes):
                 entry = overseas_hitting_direct.setdefault(dom, {"domain": dom, "count": 0, "rule": rule, "processes": set()})
                 entry["count"] += 1
                 entry["processes"].add(proc)
