@@ -17,6 +17,7 @@ Usage:
 """
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
@@ -1305,12 +1306,26 @@ def detect_active_outbound_processes():
     }
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, unix_path: str, timeout: float = 3.0):
+        super().__init__("localhost", timeout=timeout)
+        self._unix_path = unix_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._unix_path)
+        self.sock = sock
+
+
 def detect_clash_live_connections(template_path=None, sock_override=None):
     """Live telemetry #2: query local Clash Verge Mihomo UNIX socket GET /connections (zero HTTP controller needed).
     Aggregates ONLY eTLD+1 domain, process name, rule, chain, and bytes — never URL paths/queries."""
     uid = os.getuid()
+    tmpdir = Path(os.environ.get("TMPDIR", "/tmp"))
     sock_candidates = [Path(sock_override)] if sock_override else [
         Path(f"/var/run/clash-verge-service/users/{uid}/verge-mihomo.sock"),
+        tmpdir / "verge-mihomo.sock",
         Path("/tmp/verge-mihomo.sock"),
     ]
     sock_path = None
@@ -1326,19 +1341,13 @@ def detect_clash_live_connections(template_path=None, sock_override=None):
         return {"available": False, "reason": "clash_socket_not_found"}
 
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(3)
-        s.connect(str(sock_path))
-        s.sendall(b"GET /connections HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        chunks = []
-        while True:
-            buf = s.recv(65536)
-            if not buf:
-                break
-            chunks.append(buf)
-        s.close()
-        raw = b"".join(chunks)
-        body = raw.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in raw else raw
+        conn = _UnixHTTPConnection(str(sock_path), timeout=3.0)
+        conn.request("GET", "/connections", headers={"Host": "localhost"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        if resp.status != 200:
+            return {"available": False, "reason": f"http_status_{resp.status}"}
         payload = json.loads(body.decode("utf-8", errors="ignore"))
     except PermissionError:
         return {"available": False, "reason": "sandbox_or_permission_denied"}
@@ -1422,6 +1431,71 @@ def detect_clash_live_connections(template_path=None, sock_override=None):
         "overseasHittingDirect": overseas_direct_list,
         "topMatchProxyDomains": top_match,
     }
+
+
+# High-bandwidth overseas services ideal for optional secondary airport group (日常高流量)
+# Note: NEVER includes Claude, OpenAI/ChatGPT, Google Account, Cursor, or financial sites!
+AIRPORT_OFFLOAD_HINTS = {
+    "media": {
+        "label": "海外影音串流 (YouTube / Netflix / Spotify / Twitch / TikTok)",
+        "apps": {"Spotify.app"},
+        "domains": {"youtube.com", "youtu.be", "googlevideo.com", "netflix.com", "spotify.com", "twitch.tv", "vimeo.com", "tiktok.com"},
+        "note": "影音串流極耗家寬流量（註：若重視 YouTube 美區 Premium/演算法可移除 youtube.com，僅分流其餘串流）。",
+    },
+    "dev_downloads": {
+        "label": "開發大檔與鏡像下載 (GitHub Releases / Docker Hub / HuggingFace / Homebrew)",
+        "apps": {"Docker.app", "OrbStack.app"},
+        "clis": {"gh", "ollama"},
+        "domains": {"github.com", "githubusercontent.com", "docker.com", "huggingface.co", "brew.sh", "npmjs.com", "pypi.org"},
+        "note": "容器鏡像、AI 模型權重與 Release 壓縮包動輒數 GB，走普通機場既快又省家寬配額。",
+    },
+    "gaming": {
+        "label": "海外遊戲平台與更新 (Steam / Epic / Battle.net)",
+        "apps": {"Steam.app", "Epic Games Launcher.app", "Battle.net.app"},
+        "domains": {"steampowered.com", "steamcommunity.com", "epicgames.com", "blizzard.com", "roblox.com"},
+        "note": "遊戲下載體積龐大，走普通機場可完全省下美區家寬流量且免除國內直連限速。",
+    },
+    "social_media": {
+        "label": "海外社群媒體影音 (Instagram / Telegram / Discord / Reddit / Pinterest)",
+        "apps": {"Telegram.app", "Telegram Lite.app", "Discord.app"},
+        "domains": {"instagram.com", "telegram.org", "t.me", "discord.com", "reddit.com", "pinterest.com", "twimg.com"},
+        "note": "高頻圖片／短影音下載分流至普通機場可大幅降低家寬消耗。",
+    },
+}
+
+
+def compute_airport_offload_recommendations(installed_apps: dict, network_clis: list, browser_report, clash_live):
+    """Recommend which high-bandwidth overseas categories should go to an optional airport subscription group."""
+    app_names_lower = {k.lower() for k in installed_apps.keys()}
+    cli_names = {c["binary"] for c in (network_clis or [])}
+    seen_domains = set()
+    if browser_report and browser_report.get("enabled"):
+        # Note: browser_report filters overseas domains out of recommendedCnDomains, so we rely on apps/CLIs/live traffic + explicit hints
+        pass
+    if clash_live and clash_live.get("available"):
+        for t in clash_live.get("topMatchProxyDomains", []):
+            seen_domains.add(t["domain"])
+
+    recs = []
+    for cat_id, spec in AIRPORT_OFFLOAD_HINTS.items():
+        triggers = []
+        for a in spec.get("apps", set()):
+            if a.lower() in app_names_lower:
+                triggers.append(f"App:{a.removesuffix('.app')}")
+        for c in spec.get("clis", set()):
+            if c in cli_names:
+                triggers.append(f"CLI:{c}")
+        for d in spec.get("domains", set()):
+            if d in seen_domains:
+                triggers.append(f"實況:{d}")
+        recs.append({
+            "category": cat_id,
+            "label": spec["label"],
+            "detectedSignals": triggers,
+            "recommended": len(triggers) > 0 or cat_id == "dev_downloads",
+            "note": spec["note"],
+        })
+    return recs
 
 
 def scan_environment(
@@ -1512,6 +1586,8 @@ def scan_environment(
             override_history_paths=override_history_paths,
         )
 
+    airport_offload = compute_airport_offload_recommendations(installed, network_clis, browser_report, clash_live)
+
     return {
         "totalAppsScanned": len(installed),
         "builtinDirectCovered": builtin_direct,
@@ -1525,6 +1601,7 @@ def scan_environment(
         "activeOutboundProcesses": active_outbound,
         "clashLiveAudit": clash_live,
         "browserHistory": browser_report,
+        "airportOffloadRecommendations": airport_offload,
         "vpnCoexist": vpn_coexist,
         "mustProxy": must_proxy,
         "unclassifiedThirdParty": unclassified,
@@ -1728,6 +1805,19 @@ def print_human_report(report):
             print("  🔍 其他高頻未分類網域（僅供人工／AI 確認，切勿將海外站點加入 DIRECT）：")
             for item in bh["unclassifiedFrequentDomains"]:
                 print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
+
+    print("\n[11] ✈️ 可選「普通機場高流量分流軌」建議（若額外提供普通機場訂閱 --sub-url）")
+    print("  （核心 AI 如 Claude/ChatGPT/Codex/Cursor 與 Google 帳號一律硬鎖定在美區家寬 PROXY，絕不分流至機場）")
+    rec_cats = []
+    for item in report.get("airportOffloadRecommendations", []):
+        sig = f" [本機偵測: {', '.join(item['detectedSignals'])}]" if item["detectedSignals"] else ""
+        mark = "⭐ 推薦開啟" if item["recommended"] else "○ 按需選開"
+        print(f"  - [{item['category']}] {mark} — {item['label']}{sig}")
+        print(f"      說明: {item['note']}")
+        if item["recommended"]:
+            rec_cats.append(item["category"])
+    if rec_cats:
+        print(f"  建議 --sub-categories 參數: {','.join(rec_cats)}")
 
     print("\n================================================================")
     has_svc_rec = any(bool(s.get("newRules")) for s in report.get("localServices", []))

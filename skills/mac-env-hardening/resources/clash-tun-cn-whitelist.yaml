@@ -96,6 +96,7 @@ dns:
     - '+.netease.com'
     # [OPTIONAL:REMOTE_FAKEIP_END]
 
+# __PROXY_PROVIDERS_BLOCK__
 proxies:
 # __PROXIES_BLOCK__
 
@@ -103,7 +104,8 @@ proxy-groups:
   - name: PROXY
     type: select
     proxies:
-# __PROXY_GROUP_MEMBERS__
+      # __PROXY_GROUP_MEMBERS__
+# __SUB_PROXY_GROUPS_BLOCK__
 
 rules:
   # ================= 1. 硬封鎖 IPv6 與局域網直連 =================
@@ -1014,6 +1016,7 @@ rules:
 
   # ================= 5. 阻斷非直連（海外）流量的 UDP（防 QUIC / WebRTC 洩漏） =================
   - NETWORK,udp,REJECT
+# __SUB_PROXY_RULES_BLOCK__
 
   # ================= 6. 最終兜底：預設全走 TUN 主代理 =================
   - MATCH,PROXY

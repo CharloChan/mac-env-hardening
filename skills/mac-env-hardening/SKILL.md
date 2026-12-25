@@ -73,18 +73,19 @@ description: >-
 2. **⛔ CHECKPOINT 1（全流程唯一參數、5 層分流與 `sudo` 總確認）**：
    回報掃描摘要（衝突代理、舊 Claude 殘留、5 層軟體／常駐服務／雲盤與 CLI／開發鏡像／瀏覽器高頻站點結果），一次確認（未收到回覆不修改系統；已有選擇題工具優先用卡片）：
    - **① 前置 ＋ 落地節點**（分享連結或 YAML；單節點須明告不相容 RouteGuard）
-   - **② 衝突代理處置**（僅偵測到 FlClash 等時必問：停用退出舊代理，統一裝 Clash Verge Rev）
-   - **③ 舊 Claude 處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清理`
-   - **④ 目標時區與防護等級**：預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護；可改選基礎版）
-   - **⑤ 可選開關**（回覆「全部默認」即可）：Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
-   - **⑥ 3 維度本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 歷史足跡（`HTTPStorages` 連網套件／網路 CLI／舊代理自訂 `DIRECT`）、`[9]` 即時外連進程與 Clash 誤走代理審計、`[10]` 瀏覽器近 60 天高頻國內網域、`[3]` 權衡項與 `[7]` 未分類第三方（確認全部採用 / 指定增刪，需繼承舊代理規則加 `legacy_direct` / 僅標準 864 條白名單；註明海外與 AI 應用維持走 `PROXY`）
+   - **②（可選）普通機場訂閱連結（三軌省流分流）**：若想幫昂貴的美國家寬省流量，可額外貼上 1 個普通機場訂閱連結（不提供則維持純單組 `PROXY`），並勾選要分流進 **`日常高流量`** 分組的分類：`dev_downloads`（GitHub/Docker/HuggingFace 大檔下載）、`gaming`（Steam/Epic/Battle.net）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（IG/Telegram/Discord/Reddit）；**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／金融站點由腳本硬鎖定在美區家寬 `PROXY`，絕不分流**。
+   - **③ 衝突代理處置**（僅偵測到 FlClash 等時必問：停用退出舊代理，統一裝 Clash Verge Rev）
+   - **④ 舊 Claude 處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清理`
+   - **⑤ 目標時區、防護等級與可選開關**（回覆「全部默認」即可）：時區預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護，可改基礎版）；Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
+   - **⑥ 3 維度本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 歷史足跡（`HTTPStorages` 連網套件／網路 CLI／舊代理自訂 `DIRECT`）、`[9]` 即時外連進程與 Clash 誤走代理審計、`[10]` 瀏覽器近 60 天高頻國內網域、`[11]` 普通機場高流量分流建議、`[3]` 權衡項與 `[7]` 未分類第三方（確認全部採用 / 指定增刪，需繼承舊代理規則加 `legacy_direct` / 僅標準 864 條白名單）
    - **⑦ 全流程 `sudo` 預授權**：列出上方 `--dry-run` 之 `sudo` 指令 ＋（完整版）`sudo installer -pkg "$HOME/Downloads/santa-latest.pkg" -target /` ＋（若選卸載）`sudo rm -rf "/Applications/Claude.app"`，一次確認後全程自動執行。
 3. **收到回覆 → 啟動自動衝刺 Batch 1（一路連續執行到 `CHECKPOINT 2`，中間不要停！）**：
    ```zsh
-   # 若確認加入 5 層建議規則（依勾選調整 --include）
+   # 若確認加入 3 維度建議規則（依勾選調整 --include，如加 legacy_direct）
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history \
      --export-rules /tmp/extra-direct-rules.txt --include recommended,browser_cn
 
+   # 生成配置（若提供普通機場訂閱，追加 --sub-url "<訂閱網址>" --sub-categories "dev_downloads,gaming,media"）
    /usr/bin/python3 ./scripts/build_clash_profile.py \
      --front "<前置>" --landing "<落地>" \
      --extra-direct-file /tmp/extra-direct-rules.txt \

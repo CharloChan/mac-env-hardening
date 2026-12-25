@@ -15,7 +15,8 @@
 2. **本地 Claude 6 層清空 ＋ 可選徹底卸載（Stage 1/2 或獨立模式 B）**
    - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋、Claude Code CLI 狀態與 XDG 快取、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒
    - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
-3. **Clash Verge Rev 純 TUN ＋ 單一 `PROXY` 分組 ＋ 864 條嚴格國內白名單 ＋ 本機軟體自動分流建議（Stage 1/3）**
+3. **Clash Verge Rev 純 TUN ＋ 三軌智慧分流（`DIRECT` / 可選 `日常高流量` 機場 / `PROXY` 美區家寬）＋ 864 條嚴格國內白名單（Stage 1/3）**
+   - **預設單組 ＋ 可選普通機場省流分組（`--sub-url`）**：不提供機場訂閱時維持極簡單一 `PROXY` 組；若額外提供普通機場訂閱，自動建立 `proxy-providers` ＋ `日常高流量`（含 `url-test` 自動測速），依勾選將開發大檔下載（GitHub/Docker/HuggingFace）、遊戲平台（Steam/Epic）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（IG/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬，且所有海外流量仍受 `NETWORK,udp,REJECT` 保護零 UDP 洩漏**！
    - **3 維度全量分流掃描（`scan_split_routing.py`，免 `sudo`、零隱私洩漏）**：
      - *靜態層*：55+ 款常見國內軟體、`LaunchAgents/Daemons` 背景服務、`CloudStorage` 雲盤、雲端 CLI、Docker/npm/pip/uv/conda/cargo/Go/Flutter/Maven 國內鏡像源
      - *歷史足跡層*：`~/Library/HTTPStorages` 曾連網套件 Bundle ID（不碰 Cookie）、本機網路 CLI 工具（`cloudflared`/`frpc`/`ossutil`/`aria2c`/`rclone`/`ollama` 等）、既有舊代理（FlClash/Clash Party/ClashX/Clash Verge）自訂 `DIRECT` 規則遷移（不讀節點密碼與訂閱），以及（`--scan-browser-history`）瀏覽器近 60 天高頻一級網域與書籤（絕不讀路徑／標題）

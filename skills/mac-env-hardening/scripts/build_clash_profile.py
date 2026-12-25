@@ -537,15 +537,102 @@ def sanitize_node_summary(node: dict) -> dict:
     return out
 
 
+# Core AI / US-strict / RouteGuard self-check domains that MUST NEVER be offloaded to an airport sub
+PROTECTED_HOME_IP_DOMAINS = {
+    "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "google.com", "accounts.google.com", "myaccount.google.com", "myactivity.google.com",
+    "gemini.google.com", "aistudio.google.com", "ipinfo.io", "api.ipify.org", "ipify.org",
+    "cursor.com", "cursor.sh", "windsurf.com", "stripe.com", "paypal.com", "wise.com",
+}
+
+# Built-in high-bandwidth rule bundles for optional secondary airport group (日常高流量)
+SUB_CATEGORY_RULES = {
+    "dev_downloads": [
+        "DOMAIN-SUFFIX,objects.githubusercontent.com",
+        "DOMAIN-SUFFIX,release-assets.githubusercontent.com",
+        "DOMAIN-SUFFIX,github-releases.githubusercontent.com",
+        "DOMAIN-SUFFIX,codeload.github.com",
+        "DOMAIN-SUFFIX,ghcr.io",
+        "DOMAIN-SUFFIX,docker.io",
+        "DOMAIN-SUFFIX,registry-1.docker.io",
+        "DOMAIN-SUFFIX,gcr.io",
+        "DOMAIN-SUFFIX,quay.io",
+        "DOMAIN-SUFFIX,huggingface.co",
+        "DOMAIN-SUFFIX,hf.co",
+        "DOMAIN-SUFFIX,cdn-lfs.huggingface.co",
+        "DOMAIN-SUFFIX,cdn-lfs-us-1.huggingface.co",
+        "DOMAIN-SUFFIX,brew.sh",
+    ],
+    "gaming": [
+        "DOMAIN-SUFFIX,steampowered.com",
+        "DOMAIN-SUFFIX,steamcommunity.com",
+        "DOMAIN-SUFFIX,steamstatic.com",
+        "DOMAIN-SUFFIX,steamcontent.com",
+        "DOMAIN-SUFFIX,steamserver.net",
+        "DOMAIN-SUFFIX,steamgames.com",
+        "DOMAIN-SUFFIX,epicgames.com",
+        "DOMAIN-SUFFIX,unrealengine.com",
+        "DOMAIN-SUFFIX,blizzard.com",
+        "DOMAIN-SUFFIX,battle.net",
+        "DOMAIN-SUFFIX,playstation.com",
+        "DOMAIN-SUFFIX,playstation.net",
+        "DOMAIN-SUFFIX,nintendo.com",
+        "DOMAIN-SUFFIX,nintendo.net",
+    ],
+    "media": [
+        "DOMAIN-SUFFIX,googlevideo.com",
+        "DOMAIN-SUFFIX,ytimg.com",
+        "DOMAIN-SUFFIX,youtube.com",
+        "DOMAIN-SUFFIX,youtu.be",
+        "DOMAIN-SUFFIX,netflix.com",
+        "DOMAIN-SUFFIX,nflxvideo.net",
+        "DOMAIN-SUFFIX,nflximg.net",
+        "DOMAIN-SUFFIX,nflxso.net",
+        "DOMAIN-SUFFIX,spotify.com",
+        "DOMAIN-SUFFIX,scdn.co",
+        "DOMAIN-SUFFIX,twitch.tv",
+        "DOMAIN-SUFFIX,ttvnw.net",
+        "DOMAIN-SUFFIX,vimeo.com",
+        "DOMAIN-SUFFIX,vimeocdn.com",
+        "DOMAIN-SUFFIX,tiktok.com",
+        "DOMAIN-SUFFIX,tiktokcdn.com",
+        "DOMAIN-SUFFIX,tiktokv.com",
+    ],
+    "social_media": [
+        "DOMAIN-SUFFIX,instagram.com",
+        "DOMAIN-SUFFIX,cdninstagram.com",
+        "DOMAIN-SUFFIX,ig.me",
+        "DOMAIN-SUFFIX,instagr.am",
+        "DOMAIN-SUFFIX,telegram.org",
+        "DOMAIN-SUFFIX,t.me",
+        "DOMAIN-SUFFIX,tdesktop.com",
+        "DOMAIN-SUFFIX,discord.com",
+        "DOMAIN-SUFFIX,discordapp.com",
+        "DOMAIN-SUFFIX,discordapp.net",
+        "DOMAIN-SUFFIX,twimg.com",
+        "DOMAIN-SUFFIX,reddit.com",
+        "DOMAIN-SUFFIX,redd.it",
+        "DOMAIN-SUFFIX,redditmedia.com",
+        "DOMAIN-SUFFIX,pinterest.com",
+        "DOMAIN-SUFFIX,pinimg.com",
+    ],
+}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Parse front/landing nodes and generate a single-group TUN + CN whitelist Clash YAML."
+        description="Parse front/landing nodes (plus optional airport subscription) and generate a TUN + CN whitelist Clash YAML."
     )
     parser.add_argument("--front", help="Front node share URI, YAML snippet, or file path")
     parser.add_argument("--landing", help="Landing node share URI, YAML snippet, or file path")
     parser.add_argument("--single", help="Single node share URI/YAML (not compatible with RouteGuard two-hop)")
     parser.add_argument("--front-name", default="前置节点", help="Name for the front node (default: 前置节点)")
     parser.add_argument("--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)")
+    parser.add_argument("--sub-url", help="Optional regular airport subscription URL for high-traffic secondary group (keeps core traffic on US residential PROXY)")
+    parser.add_argument("--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)")
+    parser.add_argument("--sub-categories", default="dev_downloads,gaming,media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: dev_downloads,gaming,media)")
+    parser.add_argument("--extra-sub-rule", action="append", default=[], help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)")
+    parser.add_argument("--extra-sub-file", type=Path, help="File containing newline-separated rules to route to --sub-name (e.g. from scan_split_routing.py --export-sub-rules)")
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Path to base Clash YAML template")
     parser.add_argument("--output", "-o", type=Path, help="Output path for generated Clash profile YAML")
     parser.add_argument("--no-apple-direct", action="store_true", help="Remove Apple/iCloud DIRECT rules")
@@ -634,12 +721,84 @@ def main() -> int:
         else:
             validated_extra_other.append(r)
 
+    # Parse & validate optional secondary airport subscription & high-traffic offload rules
+    sub_url = (args.sub_url or "").strip()
+    sub_name = args.sub_name.strip() or "日常高流量"
+    validated_sub_rules = []
+    seen_sub = set()
+    chosen_sub_cats = []
+
+    if sub_url:
+        if not (sub_url.startswith("http://") or sub_url.startswith("https://")):
+            errors.append("[普通機場訂閱] --sub-url 必須為 http:// 或 https:// 訂閱連結")
+        else:
+            raw_cats = [c.strip().lower() for c in (args.sub_categories or "").split(",") if c.strip()]
+            raw_sub_entries = []
+            for cat in raw_cats:
+                if cat == "none":
+                    continue
+                if cat not in SUB_CATEGORY_RULES:
+                    errors.append(f"[普通機場分流] 未知分類 {cat}（可用: {', '.join(SUB_CATEGORY_RULES.keys())}, none）")
+                    continue
+                chosen_sub_cats.append(cat)
+                raw_sub_entries.extend(SUB_CATEGORY_RULES[cat])
+
+            raw_sub_entries.extend(args.extra_sub_rule or [])
+            if args.extra_sub_file:
+                sf = args.extra_sub_file.expanduser()
+                if not sf.is_file():
+                    print(f"錯誤：找不到高流量分流規則檔 {sf}", file=sys.stderr)
+                    return 2
+                for ln in sf.read_text(encoding="utf-8").splitlines():
+                    s = ln.strip()
+                    if not s or s.startswith("#"):
+                        continue
+                    if s.startswith("- "):
+                        s = s[2:].strip()
+                    raw_sub_entries.append(s)
+
+            for entry in raw_sub_entries:
+                e = entry.strip().strip("'\"")
+                if not e:
+                    continue
+                parts = [p.strip() for p in e.split(",")]
+                if len(parts) < 2:
+                    errors.append(f"[高流量分流拒絕] 無效規則格式：{e}")
+                    continue
+                rtype = parts[0].upper()
+                val = parts[1]
+                if rtype in ("GEOIP", "MATCH"):
+                    errors.append(f"[高流量分流拒絕] 不可將 {e} 導向普通機場")
+                    continue
+                # Hard guard: NEVER allow core AI / Google Account / RouteGuard self-check domains into airport sub
+                val_low = val.lower()
+                if rtype in ("DOMAIN", "DOMAIN-SUFFIX") and any(
+                    val_low == p or val_low.endswith("." + p) for p in PROTECTED_HOME_IP_DOMAINS
+                ):
+                    errors.append(f"[防風控紅線] 核心美區／AI／自檢網域 ({val}) 禁止分流至普通機場，必須留在家寬 PROXY！")
+                    continue
+                no_res = ",no-resolve" if any(p.lower() == "no-resolve" for p in parts[2:]) else ""
+                full_rule = f"{rtype},{val},{sub_name}{no_res}"
+                if full_rule not in seen_sub:
+                    seen_sub.add(full_rule)
+                    validated_sub_rules.append(full_rule)
+    elif args.extra_sub_rule or args.extra_sub_file:
+        warnings.append("提供了 --extra-sub-rule / --extra-sub-file 但未提供 --sub-url，已略過普通機場分組。")
+
     report = {
         "mode": "single-node" if args.single else "two-hop",
+        "routingTopology": "two-group-with-airport-offload" if sub_url else "single-group",
         "routeguardCompatible": (not args.single) and (len(errors) == 0) and (len(warnings) == 0),
         "nodes": [sanitize_node_summary(n) for n in nodes],
         "proxyGroupMembers": group_members,
         "extraDirectRulesAdded": validated_extra_proc + validated_extra_other,
+        "airportSub": {
+            "enabled": bool(sub_url),
+            "groupName": sub_name if sub_url else None,
+            "url": "<redacted>" if sub_url else None,
+            "categories": chosen_sub_cats,
+            "rulesCount": len(validated_sub_rules),
+        },
         "warnings": warnings,
         "errors": errors,
     }
@@ -685,8 +844,67 @@ def main() -> int:
         other_block = "\n  # --- 依本機服務掃描新增之直連網域／IP ---\n" + "\n".join(f"  - {r}" for r in other_to_insert)
 
     final_yaml = template_text.replace("# __PROXIES_BLOCK__", proxies_yaml).replace(
+        "      # __PROXY_GROUP_MEMBERS__", members_yaml
+    ).replace(
         "# __PROXY_GROUP_MEMBERS__", members_yaml
     )
+
+    if sub_url:
+        auto_group_name = f"⚡ {sub_name}-自动测速"
+        providers_block = "\n".join([
+            "proxy-providers:",
+            "  airport-sub:",
+            "    type: http",
+            f"    url: {yaml_quote(sub_url)}",
+            "    path: ./providers/airport-sub.yaml",
+            "    interval: 86400",
+            "    health-check:",
+            "      enable: true",
+            "      url: https://www.gstatic.com/generate_204",
+            "      interval: 300",
+            "      timeout: 5000",
+            "",
+        ])
+        sub_groups_block = "\n".join([
+            f"  - name: {yaml_quote(sub_name)}",
+            "    type: select",
+            "    proxies:",
+            f"      - {yaml_quote(auto_group_name)}",
+            "      - PROXY",
+            "    use:",
+            "      - airport-sub",
+            f"  - name: {yaml_quote(auto_group_name)}",
+            "    type: url-test",
+            "    use:",
+            "      - airport-sub",
+            "    url: https://www.gstatic.com/generate_204",
+            "    interval: 300",
+            "    tolerance: 50",
+            "    lazy: true",
+        ])
+        sub_rules_block = ""
+        if validated_sub_rules:
+            sub_rules_block = (
+                f"\n  # ================= 5.5 高流量常用服務分流至普通機場（{sub_name}，替美區家寬省流量） =================\n"
+                + "\n".join(f"  - {r}" for r in validated_sub_rules)
+            )
+        final_yaml = (
+            final_yaml
+            .replace("# __PROXY_PROVIDERS_BLOCK__\n", providers_block)
+            .replace("# __SUB_PROXY_GROUPS_BLOCK__", sub_groups_block)
+            .replace("# __SUB_PROXY_RULES_BLOCK__", sub_rules_block)
+        )
+    else:
+        final_yaml = (
+            final_yaml
+            .replace("# __PROXY_PROVIDERS_BLOCK__\n", "")
+            .replace("# __PROXY_PROVIDERS_BLOCK__", "")
+            .replace("# __SUB_PROXY_GROUPS_BLOCK__\n", "")
+            .replace("# __SUB_PROXY_GROUPS_BLOCK__", "")
+            .replace("# __SUB_PROXY_RULES_BLOCK__\n", "")
+            .replace("# __SUB_PROXY_RULES_BLOCK__", "")
+        )
+
     if proc_block:
         final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__", proc_block)
     else:
