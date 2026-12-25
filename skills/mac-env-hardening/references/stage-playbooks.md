@@ -100,14 +100,15 @@ open -a "线路保护"
 ./scripts/claude_clean.sh --audit
 ```
 
-### 模式 D：獨立 5 層本機分流掃描與規則匯出
-1. 執行 5 層掃描（已安裝軟體、LaunchAgents/Daemons、CloudStorage 與雲端 CLI、Docker／開發鏡像源、瀏覽器近 60 天一級網域與書籤；嚴格隱私隔離）：
+### 模式 D：獨立 3 維度本機分流掃描與規則匯出
+1. 執行全量免 root 掃描（靜態：已安裝軟體／LaunchAgents／CloudStorage 與雲端 CLI／Docker 與開發鏡像；歷史：`HTTPStorages` 連網套件／網路 CLI／舊代理 `DIRECT` 規則／瀏覽器近 60 天一級網域；實況：`lsof` 活躍外連 ＋ Clash Mihomo UNIX Socket `/connections` 抓誤走美國家寬的國內網域與反向誤直連告警；嚴格隱私隔離）：
    ```zsh
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history
    ```
-2. 向使用者展示建議直連項、權衡項、必須維持走 `PROXY` 項與未分類清單；依確認結果執行：
+2. 向使用者展示建議直連項、歷史足跡、實況審計、權衡項與必須維持走 `PROXY` 項；依確認結果執行：
    ```zsh
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history --export-rules /tmp/extra-direct.txt --include recommended,browser_cn
+   # 若同時要繼承舊代理配置裡的自訂直連規則，將 --include 改為 recommended,browser_cn,legacy_direct
    ```
    如需重新產出完整 Clash 配置，接續以 `build_clash_profile.py --extra-direct-file /tmp/extra-direct.txt` 安全注入。
 

@@ -17,7 +17,7 @@ description: >-
 
 > **腳本與文件資源（一律使用相對路徑呼叫內建腳本）**
 > - 全機體檢／驗收：[scripts/audit_env.sh](./scripts/audit_env.sh)
-> - 5 層軟體／服務／瀏覽器分流掃描：[scripts/scan_split_routing.py](./scripts/scan_split_routing.py)
+> - 3 維度全量分流掃描（靜態／歷史／實況）：[scripts/scan_split_routing.py](./scripts/scan_split_routing.py)
 > - 節點解析與配置生成：[scripts/build_clash_profile.py](./scripts/build_clash_profile.py)
 > - 系統偽裝與 Chrome 策略封裝：[scripts/harden_system.sh](./scripts/harden_system.sh)
 > - 本地 Claude 6 層清空與卸載：[scripts/claude_clean.sh](./scripts/claude_clean.sh)
@@ -51,7 +51,7 @@ description: >-
 1. **禁止替代核心代理軟體**：標準代理為 **`Clash Verge Rev`**（`/Applications/Clash Verge.app`）。即使已安裝 `FlClash`、`Clash Party`、`ClashX` 等，未經使用者明確書面指示保留舊代理，嚴禁跳過安裝或以其頂替。
 2. **連續推進鐵律（禁止無故碎停）**：全流程僅設 **3 個合併斷點（`⛔ CHECKPOINT 1 / 2 / 3`；無桌面控制之 Tier 2 另含 1 次 `CHECKPOINT 2.5`）**。只要上一階段實測驗收 `PASS`，**必須在同一回合立刻無縫執行下一階段所有自動步驟，嚴禁停下問「要不要繼續進 Stage X？」**；僅在抵達 `CHECKPOINT`、驗收 `FAIL`、或網頁遇登入／2FA／CAPTCHA 時才停下。
 3. **強制使用內建 7 支腳本（禁止手抄長命令與跳過 5 層掃描）**：
-   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（5 層全量掃描 ＋ 嚴格隱私隔離，絕不讀網址路徑／標題／Token），確認後必用 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒 `GEOIP,CN,DIRECT`）。
+   - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描：靜態軟體／常駐服務／雲盤與 CLI／開發鏡像 ＋ 歷史 `HTTPStorages` 連網套件／網路 CLI／舊代理自訂直連／瀏覽器近 60 天一級網域 ＋ 即時 `lsof` 外連與 Clash UNIX Socket 連線審計；嚴格隱私隔離絕不讀密碼／Cookie／路徑／標題），確認後必用 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒 `GEOIP,CN,DIRECT`）。
    - Stage 2／Stage 5 系統與 Chrome 策略必跑 `harden_system.sh`；清 Claude 必跑 `claude_clean.sh`；禁裝含 `source-root` 的開發版 `线路保护.app`。
 4. **通用多能力適配（Tier 1 / 2 / 3，詳見 [stage-playbooks.md](./references/stage-playbooks.md)）**：具桌面控制能力的 AI（Tier 1）直接代點一般 App 與主 Chrome 介面、免開 `9222`；無桌面控制（Tier 2）走 `chrome_antipoison.mjs`；遇密碼／Touch ID／未登入／2FA／CAPTCHA 一律停手交由使用者。
 5. **斷點續跑、憑證保護與集中 `sudo`**：中途恢復時先跑 `audit_env.sh`，已 `PASS` 階段自動跳過從首個未過階續跑；絕不回顯密碼／UUID／Token／網址路徑與標題；所有 `sudo` 於 `CHECKPOINT 1` 以 `harden_system.sh --dry-run` 一次預先授權，後續自動執行不再反覆打斷；終端受沙盒限制時須以完整權限執行實測。
@@ -77,7 +77,7 @@ description: >-
    - **③ 舊 Claude 處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清理`
    - **④ 目標時區與防護等級**：預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護；可改選基礎版）
    - **⑤ 可選開關**（回覆「全部默認」即可）：Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
-   - **⑥ 5 層本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 瀏覽器近 60 天高頻國內網域、`[3]` 權衡項（Steam/CrossOver）與 `[7]` 未分類第三方（確認全部採用 / 指定增刪 / 僅標準 864 條白名單；註明海外與 AI 應用維持走 `PROXY`）
+   - **⑥ 3 維度本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 歷史足跡（`HTTPStorages` 連網套件／網路 CLI／舊代理自訂 `DIRECT`）、`[9]` 即時外連進程與 Clash 誤走代理審計、`[10]` 瀏覽器近 60 天高頻國內網域、`[3]` 權衡項與 `[7]` 未分類第三方（確認全部採用 / 指定增刪，需繼承舊代理規則加 `legacy_direct` / 僅標準 864 條白名單；註明海外與 AI 應用維持走 `PROXY`）
    - **⑦ 全流程 `sudo` 預授權**：列出上方 `--dry-run` 之 `sudo` 指令 ＋（完整版）`sudo installer -pkg "$HOME/Downloads/santa-latest.pkg" -target /` ＋（若選卸載）`sudo rm -rf "/Applications/Claude.app"`，一次確認後全程自動執行。
 3. **收到回覆 → 啟動自動衝刺 Batch 1（一路連續執行到 `CHECKPOINT 2`，中間不要停！）**：
    ```zsh

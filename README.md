@@ -16,7 +16,11 @@
    - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋、Claude Code CLI 狀態與 XDG 快取、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒
    - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
 3. **Clash Verge Rev 純 TUN ＋ 單一 `PROXY` 分組 ＋ 864 條嚴格國內白名單 ＋ 本機軟體自動分流建議（Stage 1/3）**
-   - **自動掃描本機軟體、系統常駐服務、開發／雲端服務與瀏覽器高頻站點（`scan_split_routing.py`）**：自動識別 55+ 款常見國內軟體、`LaunchAgents/Daemons` 背景服務（如 `cloudflared`/`frpc`/向日葵）、`CloudStorage` 雲盤掛載、國內外雲端 CLI（阿里／騰訊／火山／華為雲 vs AWS/GCP/Cloudflare/Vercel）、Docker/npm/pip/uv/conda/cargo/Go/Flutter/Maven 國內鏡像源，以及（`--scan-browser-history`）Chrome / Arc / Brave / Edge / Safari 近 60 天瀏覽紀錄與書籤中的高頻國內網域（**嚴格僅統計一級網域與次數，絕不讀取網址路徑／搜尋詞／標題**），與標準白名單比對後給出客製建議並透過 `--extra-direct-file` 安全注入（嚴拒全域 `GEOIP,CN,DIRECT`）
+   - **3 維度全量分流掃描（`scan_split_routing.py`，免 `sudo`、零隱私洩漏）**：
+     - *靜態層*：55+ 款常見國內軟體、`LaunchAgents/Daemons` 背景服務、`CloudStorage` 雲盤、雲端 CLI、Docker/npm/pip/uv/conda/cargo/Go/Flutter/Maven 國內鏡像源
+     - *歷史足跡層*：`~/Library/HTTPStorages` 曾連網套件 Bundle ID（不碰 Cookie）、本機網路 CLI 工具（`cloudflared`/`frpc`/`ossutil`/`aria2c`/`rclone`/`ollama` 等）、既有舊代理（FlClash/Clash Party/ClashX/Clash Verge）自訂 `DIRECT` 規則遷移（不讀節點密碼與訂閱），以及（`--scan-browser-history`）瀏覽器近 60 天高頻一級網域與書籤（絕不讀路徑／標題）
+     - *動態實況層*：`lsof -i -n -P` 即時外連進程快照 ＋ Clash Mihomo 本機 UNIX Socket（`GET /connections`）實況審計（直接抓正誤走 `MATCH → PROXY` 的國內網域，並反向告警誤命中 `DIRECT` 的海外／AI 網域）
+     - 確認後透過 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒全域 `GEOIP,CN,DIRECT`）
    - 零依賴節點解析腳本（`vless://`、`ss://`、`trojan://`、`vmess://`、`hy2://`、`socks5://`、`http://` 與 Clash YAML 片段），自動串接 `dialer-proxy` 雙跳鏈路並校驗 RouteGuard 相容性
    - `PROXY` 單組內同時顯示 `落地节点`（預設選中）與 `前置节点`（方便直接查看與測速）
    - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + `100.64.0.0/10` Tailscale 放行 + 864 條嚴格國內白名單直連（無全域 `GEOIP,CN,DIRECT`）+ 規則層封鎖 IPv6 與海外 UDP
@@ -79,7 +83,7 @@ skills/mac-env-hardening/
 ├── SKILL.md                                 # 精簡總控（~175 行）：意圖路由、5 選 1 選單、5 條紅線與 3 斷點連續推進
 ├── scripts/
 │   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本（40+ 項檢查）
-│   ├── scan_split_routing.py                # 5 層本機軟體、常駐服務、雲盤/CLI、開發鏡像與瀏覽器高頻站點掃描
+│   ├── scan_split_routing.py                # 3 維度全量分流掃描（靜態軟體/服務 ＋ 歷史足跡/瀏覽器/舊代理 ＋ 即時連線審計）
 │   ├── build_clash_profile.py               # 雙跳節點解析、自訂直連安全注入、RouteGuard 校驗與配置生成
 │   ├── harden_system.sh                     # Stage 2 系統偽裝／IPv6 ＋ Stage 5 Chrome 策略冪等封裝（含 --dry-run）
 │   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/2026 Meta 防送中 CDP 腳本
