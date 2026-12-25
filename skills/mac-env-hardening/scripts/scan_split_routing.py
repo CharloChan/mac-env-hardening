@@ -411,7 +411,129 @@ CN_MIRROR_DOMAINS = {
     "goproxy.io": ("Go 國內代理鏡像", "DOMAIN-SUFFIX,goproxy.io,DIRECT"),
     "mirrors.bfsu.edu.cn": ("北外開源鏡像", "DOMAIN-SUFFIX,mirrors.bfsu.edu.cn,DIRECT"),
     "mirrors.sjtug.sjtu.edu.cn": ("上海交大開源鏡像", "DOMAIN-SUFFIX,sjtug.sjtu.edu.cn,DIRECT"),
+    "mirrors.zju.edu.cn": ("浙江大學開源鏡像", "DOMAIN-SUFFIX,mirrors.zju.edu.cn,DIRECT"),
+    "mirrors.163.com": ("網易開源鏡像", "DOMAIN-SUFFIX,mirrors.163.com,DIRECT"),
+    "rsproxy.cn": ("字節 Rust / Cargo 國內鏡像", "DOMAIN-SUFFIX,rsproxy.cn,DIRECT"),
+    "pub.flutter-io.cn": ("Flutter 國內鏡像", "DOMAIN-SUFFIX,flutter-io.cn,DIRECT"),
+    "storage.flutter-io.cn": ("Flutter 國內鏡像", "DOMAIN-SUFFIX,flutter-io.cn,DIRECT"),
+    "mirror.ccs.tencentyun.com": ("騰訊雲 Docker 鏡像", "DOMAIN-SUFFIX,tencentyun.com,DIRECT"),
+    "docker.m.daocloud.io": ("DaoCloud Docker 鏡像", "DOMAIN-SUFFIX,daocloud.io,DIRECT"),
+    "hub-mirror.c.163.com": ("網易 Docker 鏡像", "DOMAIN-SUFFIX,163.com,DIRECT"),
+    "codeup.aliyun.com": ("阿里雲效 Codeup", "DOMAIN-SUFFIX,aliyun.com,DIRECT"),
+    "gitcode.com": ("CSDN GitCode", "DOMAIN-SUFFIX,gitcode.com,DIRECT"),
+    "e.coding.net": ("騰訊 CODING Git", "DOMAIN-SUFFIX,coding.net,DIRECT"),
+    "gitee.com": ("Gitee 碼雲", "DOMAIN-SUFFIX,gitee.com,DIRECT"),
+    "cnb.cool": ("騰訊 CNB", "DOMAIN-SUFFIX,cnb.cool,DIRECT"),
 }
+
+# Known local background LaunchAgent/LaunchDaemon prefixes -> service advice & optional rules
+LOCAL_SERVICE_SIGNATURES = [
+    {
+        "id": "svc_sunlogin",
+        "patterns": ("com.oray.sunlogin", "oray.sunlogin"),
+        "label": "向日葵遠端後台服務 (Oray Sunlogin)",
+        "kind": "recommended_direct",
+        "advice": "偵測到向日葵系統後台常駐服務，建議保留/加入直連避免遠端中斷。",
+        "rules": ["DOMAIN-SUFFIX,oray.com,DIRECT", "DOMAIN-SUFFIX,oray.net,DIRECT"],
+    },
+    {
+        "id": "svc_todesk",
+        "patterns": ("com.youqu.todesk", "todesk"),
+        "label": "ToDesk 遠端後台服務",
+        "kind": "builtin_info",
+        "advice": "已由模板 REMOTE 區塊支援直連（請勿加 --no-remote-direct）。",
+        "rules": [],
+    },
+    {
+        "id": "svc_uuremote",
+        "patterns": ("uuremote", "com.netease.uu"),
+        "label": "網易 UU 遠端後台服務",
+        "kind": "builtin_info",
+        "advice": "已由模板 REMOTE 區塊支援直連（請勿加 --no-remote-direct）。",
+        "rules": [],
+    },
+    {
+        "id": "svc_cloudflared",
+        "patterns": ("cloudflared", "com.cloudflare.cloudflared"),
+        "label": "Cloudflare Tunnel (cloudflared)",
+        "kind": "coexist_info",
+        "advice": "偵測到 cloudflared 隧道服務；模板已於 TLS sniffer 支援 7844 端口，若隧道直連不穩可視需求將 argotunnel.com / cftunnel.com 加入 fake-ip-filter。",
+        "rules": [],
+    },
+    {
+        "id": "svc_tailscale",
+        "patterns": ("tailscale",),
+        "label": "Tailscale 系統常駐服務",
+        "kind": "coexist_info",
+        "advice": "模板已放行 100.64.0.0/10，務必確認關閉 Use Tailscale DNS 與 Exit Node。",
+        "rules": [],
+    },
+    {
+        "id": "svc_frpc",
+        "patterns": ("frpc", "frps"),
+        "label": "FRP 內網穿透服務 (frpc/frps)",
+        "kind": "coexist_info",
+        "advice": "偵測到 FRP 內網穿透；若連線目標是國內伺服器，建議將該 FRP 伺服器網域／IP 手動加入 --extra-direct 走直連。",
+        "rules": [],
+    },
+    {
+        "id": "svc_wps_daemon",
+        "patterns": ("com.kingsoft.wps",),
+        "label": "WPS Office 背景同步服務",
+        "kind": "recommended_direct",
+        "advice": "WPS 雲端同步後台，建議直連。",
+        "rules": ["DOMAIN-SUFFIX,wps.cn,DIRECT", "DOMAIN-SUFFIX,kdocs.cn,DIRECT"],
+    },
+    {
+        "id": "svc_sogou",
+        "patterns": ("com.sogou.",),
+        "label": "搜狗輸入法後台同步服務",
+        "kind": "recommended_direct",
+        "advice": "國內輸入法詞庫同步不應走美國家寬。",
+        "rules": ["DOMAIN-SUFFIX,sogou.com,DIRECT"],
+    },
+    {
+        "id": "svc_feishu",
+        "patterns": ("com.electron.lark", "com.bytedance.feishu"),
+        "label": "飛書背景服務",
+        "kind": "recommended_direct",
+        "advice": "飛書國內協作後台，建議直連。",
+        "rules": [],
+    },
+    {
+        "id": "svc_ollama",
+        "patterns": ("ollama",),
+        "label": "Ollama 本機模型服務",
+        "kind": "local_info",
+        "advice": "監聽本機 127.0.0.1（已自動直連），拉取海外模型走 PROXY 正常。",
+        "rules": [],
+    },
+]
+
+# CloudStorage folder keywords (folder names only; never inspects contents)
+CLOUDSTORAGE_SIGNATURES = [
+    ("googledrive", "Google Drive 雲端同步", "must_proxy", "維持走 PROXY（美區家寬），勿加直連。", []),
+    ("dropbox", "Dropbox 雲端同步", "must_proxy", "維持走 PROXY，勿加直連。", []),
+    ("onedrive", "OneDrive 雲端同步", "coexist_info", "預設走 PROXY；若使用世紀互聯國內版可自行加直連。", []),
+    ("nutstore", "堅果雲同步盤", "recommended_direct", "國內同步盤，建議補進 DIRECT。", ["DOMAIN-SUFFIX,nutstore.net,DIRECT"]),
+    ("aliyundrive", "阿里雲盤掛載", "recommended_direct", "國內雲盤大流量，建議補進 DIRECT。", ["DOMAIN-SUFFIX,aliyundrive.com,DIRECT", "DOMAIN-SUFFIX,alipan.com,DIRECT"]),
+    ("alipan", "阿里雲盤掛載", "recommended_direct", "國內雲盤大流量，建議補進 DIRECT。", ["DOMAIN-SUFFIX,alipan.com,DIRECT"]),
+    ("baidu", "百度網盤掛載", "builtin_info", "模板已內建百度網盤直連規則。", []),
+    ("quark", "夸克網盤掛載", "builtin_info", "模板已內建夸克網盤直連規則。", []),
+]
+
+# Cloud & Dev CLI directories (existence check ONLY — NEVER reads credentials or keys!)
+CLOUD_CLI_PROBES = [
+    (".aliyun", "阿里雲 CLI (aliyun)", "cn_cloud", "模板已涵蓋 aliyun.com / aliyuncs.com 直連。", []),
+    (".tccli", "騰訊雲 CLI (tccli)", "cn_cloud", "模板已涵蓋 tencentcloudapi.com / qcloud.com 直連。", []),
+    (".volc", "火山引擎 CLI (volc)", "cn_cloud", "模板已涵蓋 volces.com / volcengine* 直連。", []),
+    (".huaweicloud", "華為雲 CLI (hcloud)", "cn_cloud", "建議確保華為雲 API 走直連。", ["DOMAIN-SUFFIX,huaweicloud.com,DIRECT", "DOMAIN-SUFFIX,myhuaweicloud.com,DIRECT"]),
+    (".aws", "AWS CLI", "overseas_cloud", "維持走 PROXY（海外雲端），切勿加入直連。", []),
+    (".config/gcloud", "Google Cloud CLI (gcloud)", "overseas_cloud", "維持走 PROXY（美區出口），切勿加入直連。", []),
+    (".config/gh", "GitHub CLI (gh)", "overseas_cloud", "維持走 PROXY。", []),
+    (".wrangler", "Cloudflare Wrangler CLI", "overseas_cloud", "維持走 PROXY。", []),
+    (".vercel", "Vercel CLI", "overseas_cloud", "維持走 PROXY。", []),
+]
 
 # Multi-part public suffixes for accurate eTLD+1 extraction (stdlib, zero deps)
 MULTI_PART_TLDS = {
@@ -783,36 +905,139 @@ def is_apple_first_party(app_path: str) -> bool:
 
 
 def detect_dev_mirrors():
-    """Read-only scan of common package manager configs for CN mirror domains (never exposes tokens)."""
+    """Read-only scan of package manager, Docker/OrbStack, Maven/Gradle/Conda, and SSH configs for CN mirror/host domains (NEVER exposes tokens)."""
+    home = Path.home()
     config_files = [
-        Path.home() / ".npmrc",
-        Path.home() / ".yarnrc",
-        Path.home() / ".yarnrc.yml",
-        Path.home() / ".pip" / "pip.conf",
-        Path.home() / ".config" / "pip" / "pip.conf",
-        Path.home() / ".config" / "uv" / "uv.toml",
-        Path.home() / ".cargo" / "config.toml",
-        Path.home() / ".cargo" / "config",
-        Path.home() / ".zshrc",
-        Path.home() / ".zprofile",
+        home / ".npmrc",
+        home / ".yarnrc",
+        home / ".yarnrc.yml",
+        home / ".pip" / "pip.conf",
+        home / ".config" / "pip" / "pip.conf",
+        home / ".config" / "uv" / "uv.toml",
+        home / ".condarc",
+        home / ".cargo" / "config.toml",
+        home / ".cargo" / "config",
+        home / ".gemrc",
+        home / ".m2" / "settings.xml",
+        home / ".gradle" / "init.gradle",
+        home / ".docker" / "daemon.json",
+        home / ".orbstack" / "config" / "docker.json",
+        home / ".ssh" / "config",
+        home / ".zshrc",
+        home / ".zprofile",
     ]
     hits = {}
     for cf in config_files:
-        if not cf.is_file():
-            continue
         try:
+            if not cf.is_file():
+                continue
             text = cf.read_text(encoding="utf-8", errors="ignore")
-        except Exception:
+        except (PermissionError, OSError):
             continue
         for dom, (label, rule) in CN_MIRROR_DOMAINS.items():
             if dom in text:
-                hits.setdefault(rule, {"id": f"mirror_{dom.split('.')[0]}", "label": label, "domain": dom, "source": str(cf), "rule": rule})
-    # Also check GOPROXY env var safely
-    goproxy = os.environ.get("GOPROXY", "")
-    for dom, (label, rule) in CN_MIRROR_DOMAINS.items():
-        if dom in goproxy:
-            hits.setdefault(rule, {"id": f"mirror_{dom.split('.')[0]}", "label": label, "domain": dom, "source": "env:GOPROXY", "rule": rule})
+                hits.setdefault(rule, {"id": f"mirror_{dom.replace('.', '_')}", "label": label, "domain": dom, "source": str(cf), "rule": rule})
+        # Also parse custom registry-mirrors URLs in Docker/OrbStack daemon.json
+        if cf.name == "docker.json" or cf.name == "daemon.json":
+            try:
+                dj = json.loads(text)
+                for murl in dj.get("registry-mirrors") or []:
+                    host = urllib.parse.urlparse(str(murl)).hostname
+                    etld = extract_etld1(host)
+                    if etld and etld not in OVERSEAS_MUST_PROXY_DOMAINS:
+                        rule = f"DOMAIN-SUFFIX,{etld},DIRECT"
+                        hits.setdefault(rule, {"id": f"docker_mirror_{etld.replace('.', '_')}", "label": f"Docker 國內鏡像源 ({etld})", "domain": etld, "source": str(cf), "rule": rule})
+            except Exception:
+                pass
+    # Also check common mirror env vars safely (never print env values, only matched mirror domain)
+    for env_key in ("GOPROXY", "PUB_HOSTED_URL", "FLUTTER_STORAGE_BASE_URL", "HOMEBREW_API_DOMAIN", "HOMEBREW_BOTTLE_DOMAIN", "RUSTUP_DIST_SERVER"):
+        val = os.environ.get(env_key, "")
+        if not val:
+            continue
+        for dom, (label, rule) in CN_MIRROR_DOMAINS.items():
+            if dom in val:
+                hits.setdefault(rule, {"id": f"mirror_{dom.replace('.', '_')}", "label": label, "domain": dom, "source": f"env:{env_key}", "rule": rule})
     return list(hits.values())
+
+
+def detect_local_services(existing_template_rules: set, launch_dirs=None, cloudstorage_dir=None):
+    """Read-only inspection of macOS LaunchAgents/Daemons, CloudStorage mounts, and Cloud CLI presence (metadata only; zero credentials read)."""
+    home = Path.home()
+    l_dirs = [Path(d) for d in launch_dirs] if launch_dirs else [
+        home / "Library/LaunchAgents",
+        Path("/Library/LaunchAgents"),
+        Path("/Library/LaunchDaemons"),
+    ]
+    cs_dir = Path(cloudstorage_dir) if cloudstorage_dir else (home / "Library/CloudStorage")
+
+    detected_services = []
+    seen_ids = set()
+
+    # 1. Scan LaunchAgents / LaunchDaemons plist filenames & labels (exclude com.apple.*)
+    plist_names = []
+    for ld in l_dirs:
+        try:
+            if not ld.is_dir():
+                continue
+            for f in sorted(ld.iterdir()):
+                if f.suffix == ".plist" and not f.name.startswith("com.apple."):
+                    plist_names.append((f.name.lower(), str(f)))
+        except PermissionError:
+            continue
+
+    for sig in LOCAL_SERVICE_SIGNATURES:
+        matched_files = [fp for fname, fp in plist_names if any(p in fname for p in sig["patterns"])]
+        if matched_files and sig["id"] not in seen_ids:
+            seen_ids.add(sig["id"])
+            detected_services.append({
+                "id": sig["id"],
+                "label": sig["label"],
+                "source": "LaunchAgents/Daemons",
+                "kind": sig["kind"],
+                "advice": sig["advice"],
+                "newRules": [r for r in sig["rules"] if r not in existing_template_rules],
+            })
+
+    # 2. Scan ~/Library/CloudStorage mount names
+    try:
+        if cs_dir.is_dir():
+            for entry in sorted(cs_dir.iterdir()):
+                low = entry.name.lower()
+                for token, label, kind, advice, rules in CLOUDSTORAGE_SIGNATURES:
+                    sid = f"cloud_{token}"
+                    if token in low and sid not in seen_ids:
+                        seen_ids.add(sid)
+                        detected_services.append({
+                            "id": sid,
+                            "label": f"{label} ({entry.name})",
+                            "source": "CloudStorage",
+                            "kind": kind,
+                            "advice": advice,
+                            "newRules": [r for r in rules if r not in existing_template_rules],
+                        })
+    except PermissionError:
+        pass
+
+    # 3. Scan Cloud & Dev CLI config directory presence (never reads file contents)
+    for rel, label, kind, advice, rules in CLOUD_CLI_PROBES:
+        target = home / rel
+        try:
+            if target.exists():
+                sid = f"cli_{rel.strip('.').replace('/', '_')}"
+                if sid not in seen_ids:
+                    seen_ids.add(sid)
+                    detected_services.append({
+                        "id": sid,
+                        "label": label,
+                        "source": "LocalCLI",
+                        "kind": kind,
+                        "advice": advice,
+                        "newRules": [r for r in rules if r not in existing_template_rules],
+                    })
+        except PermissionError:
+            continue
+
+    return detected_services
 
 
 def scan_environment(apps_dirs=None, template_path=None, include_browser_history=False, history_days=60, override_history_paths=None):
@@ -865,11 +1090,13 @@ def scan_environment(apps_dirs=None, template_path=None, include_browser_history
             continue
         unclassified.append({"name": name, "path": full_path})
 
-    # Detect developer CN mirrors
+    # Detect developer CN mirrors & local background/cloud services
     dev_mirrors = []
     for m in detect_dev_mirrors():
         m["alreadyInTemplate"] = m["rule"] in existing_template_rules
         dev_mirrors.append(m)
+
+    local_services = detect_local_services(existing_template_rules)
 
     suggested_flags = []
     if not has_container:
@@ -891,6 +1118,7 @@ def scan_environment(apps_dirs=None, template_path=None, include_browser_history
         "recommendedDirect": recommended_direct,
         "optionalAsk": optional_ask,
         "devMirrors": dev_mirrors,
+        "localServices": local_services,
         "browserHistory": browser_report,
         "vpnCoexist": vpn_coexist,
         "mustProxy": must_proxy,
@@ -926,6 +1154,11 @@ def collect_export_rules(report, include_spec: str):
         if include_all_rec or "mirrors" in tokens or m["id"].lower() in tokens:
             if not m.get("alreadyInTemplate"):
                 add_rule(m["rule"])
+
+    for svc in report.get("localServices", []):
+        if svc.get("newRules") and (include_all_rec or "services" in tokens or svc["id"].lower() in tokens):
+            for r in svc["newRules"]:
+                add_rule(r)
 
     bh = report.get("browserHistory")
     if bh:
@@ -983,12 +1216,16 @@ def print_human_report(report):
     else:
         print("  （尚未安裝常見海外／AI 桌面客戶端）")
 
-    print("\n[5] 🔗 VPN / 容器共存提醒")
+    print("\n[5] 🔗 VPN / 容器與本機常駐服務／雲端同步／雲端 CLI 偵測")
     if report["vpnCoexist"]:
         for item in report["vpnCoexist"]:
             print(f"  - {item['label']}：{item['advice']}")
-    else:
-        print("  （未偵測到第三方 VPN 或容器工具）")
+    if report.get("localServices"):
+        for svc in report["localServices"]:
+            extra = f" → 建議補規則: {', '.join(svc['newRules'])}" if svc.get("newRules") else ""
+            print(f"  - [{svc['source']}] {svc['label']}：{svc['advice']}{extra}")
+    if not report["vpnCoexist"] and not report.get("localServices"):
+        print("  （未偵測到需特別處理的第三方 VPN、背景服務、雲端掛載或雲端 CLI）")
 
     if report["suggestedBuilderFlags"]:
         print("\n[6] ⚙️ build_clash_profile.py 參數建議")
@@ -1021,8 +1258,9 @@ def print_human_report(report):
                 print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
 
     print("\n================================================================")
+    has_svc_rec = any(bool(s.get("newRules")) for s in report.get("localServices", []))
     has_bh_rec = bool(bh and bh.get("recommendedCnDomains"))
-    if report["recommendedDirect"] or new_mirrors or has_bh_rec:
+    if report["recommendedDirect"] or new_mirrors or has_svc_rec or has_bh_rec:
         inc = "recommended,browser_cn" if has_bh_rec else "recommended"
         bh_flag = " --scan-browser-history" if bh else ""
         print(" 匯出建議直連規則範例：")
