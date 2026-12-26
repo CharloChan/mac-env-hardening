@@ -1,6 +1,6 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固與底層線路熔斷保護的 **標準 AI Agent Skill（v2.3）**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固與底層線路熔斷保護的 **標準 AI Agent Skill（v2.4）**。
 
 遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
@@ -18,7 +18,7 @@
    - **Chrome 瀏覽器層精準自動清理（`chrome_antipoison.mjs --clear-claude-site-data` / `--clear-claude-only`）**：透過 CDP 僅清除 `claude.ai`、`.anthropic.com`（`ajs_anonymous_id`）、`portal.anthropic.com`（`anthropic-device-id` / IndexedDB / LocalStorage）與 `console.anthropic.com`，絕不影響其他網站登入態
    - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
 3. **Clash Verge Rev 純 TUN ＋ 標準三軌智慧分流（`DIRECT` / 必配 `日常高流量` 機場 / `PROXY` 美區家寬）＋ 864 條嚴格國內白名單（Stage 1/3）**
-   - **強制標配普通機場省流分組（`--sub-url` 必傳）**：Stage 1 必須向使用者收集 1 個普通機場訂閱連結與省流分類，自動建立 `proxy-providers` ＋ `日常高流量`（含 `url-test` 自動測速），預設將開發大檔下載（GitHub/Docker/HuggingFace）、遊戲平台（Steam/Epic）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（IG/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬，且所有海外流量仍受 `NETWORK,udp,REJECT` 保護零 UDP 洩漏**！（僅使用者明確書面放棄普通機場時才允許加 `--allow-single-group`。）
+   - **強制標配普通機場省流分組（`--sub-url` 必傳，支援多條訂閱自動跨機場容災）**：Stage 1 必須向使用者收集 1 個（或 2+ 個）普通機場訂閱連結與省流分類，自動建立 `proxy-providers`（內建 `exclude-filter` 自動剔除剩餘流量／到期／免費等垃圾節點）並合併為**單一乾淨的 `日常高流量` 分組**（預設 `fallback` 穩定優先，可切換 `--sub-strategy url-test`），預設將開發大檔下載（GitHub/Docker/HuggingFace/CF Tunnel/Adobe/linux.do，自動補 CF Tunnel `fake-ip-filter` 與專屬 DoH）、遊戲平台（Steam/Epic，自動補 Steam DoH）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（X/IG/FB/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號／reCAPTCHA 與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬**！（另內建 `verge-mihomo -t` 離線內核語法驗證，且提供選配 `--cn-geo-fallback` 安全國內兜底；僅使用者明確書面放棄普通機場時才允許加 `--allow-single-group`。）
    - **3 維度全量分流掃描（`scan_split_routing.py`，免 `sudo`、零隱私洩漏）**：
      - *靜態層*：55+ 款常見國內軟體、`LaunchAgents/Daemons` 背景服務、`CloudStorage` 雲盤、雲端 CLI、Docker/npm/pip/uv/conda/cargo/Go/Flutter/Maven 國內鏡像源
      - *歷史足跡層*：`~/Library/HTTPStorages` 曾連網套件 Bundle ID（不碰 Cookie）、本機網路 CLI 工具（`cloudflared`/`frpc`/`ossutil`/`aria2c`/`rclone`/`ollama` 等）、既有舊代理（FlClash/Clash Party/ClashX/Clash Verge）自訂 `DIRECT` 規則遷移（不讀節點密碼與訂閱），以及（`--scan-browser-history`）瀏覽器近 60 天高頻一級網域與書籤（絕不讀路徑／標題）
@@ -26,7 +26,7 @@
      - 確認後透過 `--export-rules` ＋ `build_clash_profile.py --extra-direct-file` 安全注入（嚴拒全域 `GEOIP,CN,DIRECT`）
    - 零依賴節點解析腳本（`vless://`、`ss://`、`trojan://`、`vmess://`、`hy2://`、`socks5://`、`http://` 與 Clash YAML 片段），自動串接 `dialer-proxy` 雙跳鏈路並校驗 RouteGuard 相容性
    - `PROXY` 單組內同時顯示 `落地节点`（預設選中）與 `前置节点`（方便直接查看與測速）
-   - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + `100.64.0.0/10` Tailscale 放行 + 864 條嚴格國內白名單直連（無全域 `GEOIP,CN,DIRECT`）+ 規則層封鎖 IPv6、海外 UDP 與 Apple iCloud 私密中轉（`mask.icloud.com` / `mask-h2.icloud.com`）
+   - 四層防洩漏 DoH + `fake-ip` + `dns-hijack` + **Tailscale 進程／網域直連、`fake-ip-filter` 與 `100.64.0.0/10` 完整放行（防 UDP 被攔後走 DERP 偷跑家寬）** + 864 條嚴格國內白名單直連（支援選配 `--cn-geo-fallback` 加 `GEOSITE,cn,DIRECT` ＋ `GEOIP,CN,DIRECT,no-resolve`）+ 規則層封鎖 IPv6、海外 UDP 與 Apple iCloud 私密中轉（`mask.icloud.com` / `mask-h2.icloud.com`）
 4. **Chrome / Google / Meta 防家寬 IP 送中自動加固（Stage 5）**
    - 系統層封鎖 Chrome WebRTC 非代理 UDP、關閉內建 DoH
    - **針對非 MDM macOS 忽略 `DefaultGeolocationSetting` 策略的實測解法**：自動直接修改 `chrome://settings/content/location` 為全域封鎖位置並清除舊網站例外

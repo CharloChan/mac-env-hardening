@@ -133,3 +133,16 @@
    - 換新號前須完整執行 `claude_clean.sh --clean --yes` 清零 Keychain、`ant-did`、`ant-device-registry.json`、`~/.claude/telemetry`（防補發舊失敗遙測）與瀏覽器 `.anthropic.com`（`ajs_anonymous_id`）/`portal.anthropic.com`（`anthropic-device-id` / IndexedDB / LocalStorage）。
    - **換新號後嚴禁執行 `claude --resume`**，避免把舊被封號的 `session_id` 帶入新號觸發連坐；亦避免使用同機多號切換器在異常後直接互切。
    - 若多台機器以 **Tailscale** 互聯跑 Agent，除關閉 MagicDNS 與 Exit Node 外，應於 Tailscale 控制台配置 **ACL** 隔離測試機與存放憑證的主力機。
+
+## 13. Tailscale 偷跑家寬、多機場容災與 Docker 容器代理防套娃（v2.4）
+1. **為何 Tailscale 會突然偷跑數 GB 美國家寬流量？**
+   - 僅設 `tun.route-exclude-address: [100.64.0.0/10]` 不夠！規則層的 `NETWORK,udp,REJECT` 會擋掉 Tailscale WireGuard UDP 打洞，逼迫 Tailscale 降級走 TCP 443 DERP 中繼並落入 `MATCH,PROXY` 燒光家寬流量。
+   - **解法（v2.4 已內建）**：在 `NETWORK,udp,REJECT` 之前放行 `Tailscale.app`、`io.tailscale.ipn.macsys.network-extension`、`tailscaled` 及 `tailscale.com` / `tailscale.io` / `ts.net` 直連，並同步將這三個網域加入 `dns.fake-ip-filter`（避免拿到 `198.18.x.x` 破壞 STUN/P2P）與國內 DoH `nameserver-policy`。
+2. **機場訂閱誤選「剩餘流量／套餐到期／免費節點」導致斷線**
+   - 許多機場訂閱內含資訊節點，未過濾時會被 `fallback`/`url-test` 選中。v2.4 `build_clash_profile.py` 預設為所有 `--sub-url` 自動注入 `exclude-filter` 剔除資訊與免費節點，並支援重複傳入多個 `--sub-url` 合併為單一 `fallback` 高可用組。
+3. **Docker 內獨立代理（`mihomo` / `sing-box` / `xray`）防二次套娃**
+   - 容器內跑 REALITY（SNI 偽裝為其他網域）或 Hysteria2（UDP 無 TLS SNI）時，宿主機 Clash TUN 只看得到**純目的 IP**，光寫 `DOMAIN` 直連規則攔不住，會造成海外流量再繞一次宿主機家寬。
+   - **解法**：針對容器對外的每個海外節點入口 IP，補上精準純 IP 規則：
+     `AND,((PROCESS-NAME,com.docker.backend),(IP-CIDR,<入口IP>/32,no-resolve)),DIRECT`
+4. **何時啟用 `--cn-geo-fallback`（安全國內兜底）？**
+   - 全新電腦初次裝機建議維持預設 864 條零依賴白名單（不依賴 `geosite.dat`）；若已確認 `geosite.dat` 存在且日常使用大量冷門國內 OSS/CDN，可加 `--cn-geo-fallback` 啟用 `GEOSITE,cn,DIRECT` ＋ `GEOIP,CN,DIRECT,no-resolve` ＋ `nameserver-policy: geosite:cn`（**切忌省略 `,no-resolve`**，否則會觸發外網本地 DNS 解析洩漏）。

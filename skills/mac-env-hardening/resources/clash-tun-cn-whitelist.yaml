@@ -67,8 +67,8 @@ dns:
     - https://dns.alidns.com/dns-query#DIRECT
     - https://doh.pub/dns-query#DIRECT
   direct-nameserver-follow-policy: false
-  # [OPTIONAL:REMOTE_DNS_START]
   nameserver-policy:
+    # [OPTIONAL:REMOTE_DNS_START]
     '+.uuyc.163.com':
       - https://dns.alidns.com/dns-query#DIRECT
       - https://doh.pub/dns-query#DIRECT
@@ -78,7 +78,19 @@ dns:
     '+.netease.com':
       - https://dns.alidns.com/dns-query#DIRECT
       - https://doh.pub/dns-query#DIRECT
-  # [OPTIONAL:REMOTE_DNS_END]
+    # [OPTIONAL:REMOTE_DNS_END]
+    # [OPTIONAL:TAILSCALE_DNS_START]
+    '+.tailscale.com':
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    '+.tailscale.io':
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    '+.ts.net':
+      - https://dns.alidns.com/dns-query#DIRECT
+      - https://doh.pub/dns-query#DIRECT
+    # [OPTIONAL:TAILSCALE_DNS_END]
+# __EXTRA_NAMESERVER_POLICY__
   fake-ip-filter:
     - '*.lan'
     - '*.local'
@@ -95,6 +107,12 @@ dns:
     - '+.uu.163.com'
     - '+.netease.com'
     # [OPTIONAL:REMOTE_FAKEIP_END]
+    # [OPTIONAL:TAILSCALE_FAKEIP_START]
+    - '+.tailscale.com'
+    - '+.tailscale.io'
+    - '+.ts.net'
+    # [OPTIONAL:TAILSCALE_FAKEIP_END]
+# __EXTRA_FAKE_IP_FILTER__
 
 # __PROXY_PROVIDERS_BLOCK__
 proxies:
@@ -116,6 +134,17 @@ rules:
   - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
   - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
   - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+
+  # [OPTIONAL:TAILSCALE_RULES_START]
+  # Tailscale 進程與域名直連（排在 UDP 攔截線前，保留 WireGuard P2P 打洞且不偷跑家寬流量）
+  - PROCESS-PATH-REGEX,^/(Applications|Users/[^/]+/Applications)/Tailscale\.app/Contents/.+$,DIRECT
+  - PROCESS-NAME,io.tailscale.ipn.macsys.network-extension,DIRECT
+  - PROCESS-NAME,tailscaled,DIRECT
+  - DOMAIN-SUFFIX,tailscale.com,DIRECT
+  - DOMAIN-SUFFIX,tailscale.io,DIRECT
+  - DOMAIN-SUFFIX,ts.net,DIRECT
+  # [OPTIONAL:TAILSCALE_RULES_END]
 
   # ================= 2. 國內桌面 App 進程直連（排在 UDP 攔截線前） =================
   - PROCESS-PATH-REGEX,^/(Applications|Users/[^/]+/Applications)/WeChat\.app/Contents/.+$,DIRECT
@@ -1019,6 +1048,7 @@ rules:
   # ================= 5. 阻斷非直連（海外）流量的 UDP（防 QUIC / WebRTC 洩漏） =================
   - NETWORK,udp,REJECT
 # __SUB_PROXY_RULES_BLOCK__
+# __CN_GEO_FALLBACK_BLOCK__
 
   # ================= 6. 最終兜底：預設全走 TUN 主代理 =================
   - MATCH,PROXY

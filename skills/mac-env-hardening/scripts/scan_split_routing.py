@@ -351,7 +351,7 @@ VPN_CONTAINER_APPS = [
         "id": "tailscale",
         "label": "Tailscale",
         "names": ["Tailscale.app"],
-        "advice": "模板已內建 route-exclude-address: 100.64.0.0/10 放行內網；請務必關閉「Use Tailscale DNS」（tailscale set --accept-dns=false）與 Exit Node，避免搶奪系統 DNS 觸發 RouteGuard 攔截。",
+        "advice": "v2.4 模板已內建 Tailscale 進程（含 io.tailscale.ipn.macsys.network-extension）與網域直連（排在 UDP 攔截前）及 fake-ip-filter／DoH 分流，保留 P2P 打洞且不偷跑家寬；另請務必關閉「Use Tailscale DNS」（tailscale set --accept-dns=false）與 Exit Node，並於 Tailscale 後台設 ACL 隔離測試機。",
     },
     {
         "id": "docker_orbstack",
@@ -1577,6 +1577,30 @@ def scan_environment(
         suggested_flags.append("--no-docker-direct（本機未安裝 Docker / OrbStack，可精簡 Docker 規則）")
     if not has_remote:
         suggested_flags.append("若無使用 UU / ToDesk / 向日葵，可加 --no-remote-direct")
+
+    # 3.4 Running Docker proxy containers (anti-double-tunneling / 防二次套娃)
+    docker_bin = shutil.which("docker")
+    if docker_bin:
+        try:
+            d_out = subprocess.run(
+                [docker_bin, "ps", "--format", "{{.Names}}\t{{.Image}}"],
+                capture_output=True, text=True, timeout=3,
+            ).stdout
+            proxy_ctns = []
+            for ln in d_out.splitlines():
+                parts = ln.split("\t", 1)
+                if len(parts) == 2 and re.search(r"(mihomo|clash|sing-box|xray|v2ray|hysteria|tuic)", ln, re.I):
+                    proxy_ctns.append(f"{parts[0]} ({parts[1]})")
+            if proxy_ctns:
+                local_services.append({
+                    "id": "docker_proxy_containers",
+                    "source": "Docker",
+                    "label": f"容器內獨立代理 ({', '.join(proxy_ctns[:4])})",
+                    "advice": "偵測到 Docker 內運行獨立代理核心！容器走 REALITY（偽裝 SNI）或 Hysteria2（UDP）出站時，宿主機只看得到純 IP，光靠域名規則無法防二次套娃；請對該容器連出的海外節點入口 IP 補上 AND,((PROCESS-NAME,com.docker.backend),(IP-CIDR,<入口IP>/32,no-resolve)),DIRECT。",
+                    "newRules": [],
+                })
+        except Exception:
+            pass
 
     browser_report = None
     if include_browser_history:

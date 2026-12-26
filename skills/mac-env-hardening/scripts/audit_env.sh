@@ -372,7 +372,11 @@ if [[ -f "$CLASH_DIR/clash-verge.yaml" ]]; then
   consume_tagged <<< "$(/usr/bin/python3 - "$CLASH_DIR/clash-verge.yaml" <<'PY'
 import re, sys
 from pathlib import Path
-text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
+try:
+    text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
+except OSError:
+    print("WARN|無法讀取 clash-verge.yaml（可能受沙盒限制）")
+    sys.exit(0)
 
 def check(cond, ok_msg, bad_msg, sev="FAIL"):
     print(f"{'PASS' if cond else sev}|{ok_msg if cond else bad_msg}")
@@ -389,14 +393,23 @@ check("IP-CIDR6,::/0,REJECT" in text,
       "clash-verge.yaml: 規則層 IP-CIDR6 ::/0 REJECT 已啟用", "clash-verge.yaml: 缺少規則層 IP-CIDR6,::/0,REJECT")
 check("NETWORK,udp,REJECT" in text,
       "clash-verge.yaml: 海外 UDP 阻斷 (NETWORK,udp,REJECT) 已啟用", "clash-verge.yaml: 缺少 NETWORK,udp,REJECT")
-has_global_geoip = bool(re.search(r"(?m)^\s*-\s*['\"]?GEOIP,CN,DIRECT", text))
-check(not has_global_geoip,
-      "clash-verge.yaml: 無全域 GEOIP,CN,DIRECT 兜底（嚴格白名單模式）",
-      "clash-verge.yaml: 偵測到全域 GEOIP,CN,DIRECT（違反嚴格白名單防漏設計！）", sev="WARN")
+has_bare_geoip = bool(re.search(r"(?m)^\s*-\s*['\"]?GEOIP,CN,DIRECT['\"]?\s*$", text))
+has_nores_geoip = bool(re.search(r"(?m)^\s*-\s*['\"]?GEOIP,CN,DIRECT,no-resolve['\"]?\s*$", text))
+if has_bare_geoip:
+    print("WARN|clash-verge.yaml: 偵測到未帶 no-resolve 的 GEOIP,CN,DIRECT（會觸發外網本地 DNS 解析洩漏，請改為 GEOIP,CN,DIRECT,no-resolve 或嚴格白名單）")
+elif has_nores_geoip:
+    print("PASS|clash-verge.yaml: 使用安全國內兜底 (GEOIP,CN,DIRECT,no-resolve，不觸發外網本地解析)")
+else:
+    print("PASS|clash-verge.yaml: 無全域 GEOIP,CN,DIRECT 兜底（嚴格白名單模式）")
 has_icloud_relay_blk = ("DOMAIN,mask.icloud.com,REJECT" in text and "DOMAIN,mask-h2.icloud.com,REJECT" in text)
 check(has_icloud_relay_blk,
       "clash-verge.yaml: 已封堵 iCloud 私密中轉 (mask.icloud.com / mask-h2.icloud.com REJECT)",
       "clash-verge.yaml: 尚未封堵 mask.icloud.com / mask-h2.icloud.com（建議加入 REJECT 並關閉系統 iCloud 私密中轉，避免 Safari/Mail 繞過家寬）", sev="WARN")
+if Path("/Applications/Tailscale.app").exists() or (Path.home() / "Applications/Tailscale.app").exists():
+    has_ts_direct = ("io.tailscale.ipn.macsys.network-extension" in text or "DOMAIN-SUFFIX,tailscale.com,DIRECT" in text)
+    check(has_ts_direct,
+          "clash-verge.yaml: 已設定 Tailscale 進程／網域直連（防 UDP 被攔後走 DERP 偷跑家寬流量）",
+          "clash-verge.yaml: 本機裝有 Tailscale 但未設直連規則（NETWORK,udp,REJECT 會迫使 Tailscale 改走 DERP 中繼偷跑家寬，請升級配置補齊直連與 fake-ip-filter）", sev="WARN")
 PY
 )"
 else
@@ -555,13 +568,31 @@ def parse_ver(s: str):
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", s or "")
     return tuple(int(x) for x in m.groups()) if m else None
 
+def safe_exists(p: Path) -> bool:
+    try:
+        return p.exists()
+    except OSError:
+        return False
+
+def safe_is_dir(p: Path) -> bool:
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+def safe_is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
 home = Path.home()
 found_cli = False
 
 # 1a. Standalone Claude Code CLI
 cli_candidates = []
 for p in [home / ".local/bin/claude", Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]:
-    if p.exists():
+    if safe_exists(p):
         cli_candidates.append(p)
 seen_real = set()
 for cli in cli_candidates:
@@ -587,8 +618,8 @@ for cli in cli_candidates:
 
 # 1b. Claude Desktop embedded Claude Code CLI
 desk_cc_dir = home / "Library/Application Support/Claude/claude-code"
-if desk_cc_dir.is_dir():
-    try:
+try:
+    if desk_cc_dir.is_dir():
         vers = []
         for d in desk_cc_dir.iterdir():
             v = parse_ver(d.name)
@@ -601,8 +632,8 @@ if desk_cc_dir.is_dir():
                 print(f"PASS|Claude Desktop 內建 CLI 版本安全: {'.'.join(map(str, latest))} (>= 2.1.354)")
             else:
                 print(f"WARN|Claude Desktop 內建 CLI 版本偏舊: {'.'.join(map(str, latest))} (< 2.1.354，請更新 Claude.app)")
-    except PermissionError:
-        print("INFO|受沙盒限制無法讀取 ~/Library/Application Support/Claude/claude-code（請於非沙盒複檢）")
+except PermissionError:
+    print("INFO|受沙盒限制無法讀取 ~/Library/Application Support/Claude/claude-code（請於非沙盒複檢）")
 
 if not found_cli:
     print("INFO|本機未偵測到 Claude Code CLI（略過版本比對）")
@@ -628,7 +659,7 @@ except Exception:
 
 hit_risk = 0
 for label, bundle in risk_apps:
-    installed = (Path("/Applications") / bundle).exists() or (home / "Applications" / bundle).exists()
+    installed = safe_exists(Path("/Applications") / bundle) or safe_exists(home / "Applications" / bundle)
     running = bool(re.search(rf"(^|/){re.escape(label)}(\.app|$|\s)", ps_txt, re.I | re.M))
     if running:
         hit_risk += 1
@@ -642,24 +673,24 @@ if hit_risk == 0:
 
 # 3. Claude Switch multi-account sharing caution
 cs_profiles = home / ".claude-switch/profiles"
-if cs_profiles.is_dir():
-    try:
+try:
+    if cs_profiles.is_dir():
         profs = [p.name for p in cs_profiles.iterdir() if p.is_dir() and not p.name.startswith(".")]
         if len(profs) >= 2:
             print(f"WARN|偵測到 Claude Switch 存有 {len(profs)} 個帳號快照（同機多號共用 Keychain 與設備指紋具連坐風險；任一號異常切勿直接互切，須跑 claude_clean.sh）")
-    except PermissionError:
-        pass
+except PermissionError:
+    pass
 
 # 4. Stale .oauth_refresh.lock deadlock check
 oauth_lock = home / ".claude/.oauth_refresh.lock"
-if oauth_lock.exists():
+if safe_exists(oauth_lock):
     print("WARN|偵測到殘留鎖檔 ~/.claude/.oauth_refresh.lock（易導致所有請求持續 401 死鎖；請全退 Claude 進程後刪除該鎖檔再單次 /login，切勿連續狂點）")
 else:
     print("PASS|無殘留 ~/.claude/.oauth_refresh.lock 認證鎖檔")
 
 # 5. Claude Code Bash(security:*) Keychain deny-rule check
 settings_file = home / ".claude/settings.json"
-if found_cli or settings_file.is_file():
+if found_cli or safe_is_file(settings_file):
     try:
         import json
         sdata = json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.is_file() else {}

@@ -9,12 +9,25 @@ import base64
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.parse
 from pathlib import Path
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = SKILL_ROOT / "resources" / "clash-tun-cn-whitelist.yaml"
+DEFAULT_SUB_EXCLUDE_FILTER = (
+    r"(?i)(剩余|剩餘|流量|到期|重置|官网|官網|套餐|建议|建議|过滤|過濾|expire|traffic|notice|免费|免費|返利|群组|群組|公告|客服)"
+)
+CF_TUNNEL_DOMAINS = ["+.argotunnel.com", "+.cftunnel.com", "api.cloudflare.com"]
+STEAM_DNS_DOMAINS = [
+    "+.steampowered.com", "+.steamcommunity.com", "+.steamstatic.com",
+    "+.steamcontent.com", "+.steamserver.net", "+.steamusercontent.com",
+    "+.steamgames.com", "+.steam-chat.com", "+.steamstat.us",
+    "+.s.team", "+.valvesoftware.com",
+]
 
 SECRET_KEYS = {"password", "uuid", "obfs-password", "username"}
 TCP_PROTOCOLS = {"ss", "vless", "vmess", "trojan", "socks5", "http"}
@@ -542,6 +555,7 @@ PROTECTED_HOME_IP_DOMAINS = {
     "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
     "google.com", "accounts.google.com", "myaccount.google.com", "myactivity.google.com",
     "gemini.google.com", "aistudio.google.com", "ipinfo.io", "api.ipify.org", "ipify.org",
+    "recaptcha.net", "recaptcha.google.com", "recaptcha.com", "recaptchaenterprise.googleapis.com",
     "cursor.com", "cursor.sh", "windsurf.com", "stripe.com", "paypal.com", "wise.com",
 }
 
@@ -684,22 +698,30 @@ def main() -> int:
     parser.add_argument("--single", help="Single node share URI/YAML (not compatible with RouteGuard two-hop)")
     parser.add_argument("--front-name", default="前置节点", help="Name for the front node (default: 前置节点)")
     parser.add_argument("--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)")
-    parser.add_argument("--sub-url", help="REQUIRED in standard three-lane mode: regular airport subscription URL for high-traffic secondary group (keeps core traffic on US residential PROXY)")
+    parser.add_argument("--sub-url", action="append", default=[], help="REQUIRED in standard three-lane mode: regular airport subscription URL (repeatable for multi-airport failover in one unified group)")
     parser.add_argument("--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)")
+    parser.add_argument("--sub-strategy", choices=["fallback", "url-test"], default="fallback", help="Selection strategy for the unified airport group: fallback (stable IP failover, default) or url-test (lowest latency)")
+    parser.add_argument("--sub-filter", default="", help="Optional regex filter to include only specific nodes from airport subscriptions")
+    parser.add_argument("--sub-exclude-filter", default=DEFAULT_SUB_EXCLUDE_FILTER, help="Regex exclude-filter to strip junk info/free nodes from airport subscriptions (pass empty string to disable)")
     parser.add_argument("--sub-categories", default="dev_downloads,gaming,media,social_media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: all 4)")
     parser.add_argument("--allow-single-group", action="store_true", help="Explicit override ONLY when the user explicitly confirms in writing to skip the regular airport subscription")
     parser.add_argument("--extra-sub-rule", action="append", default=[], help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)")
     parser.add_argument("--extra-sub-file", type=Path, help="File containing newline-separated rules to route to --sub-name (e.g. from scan_split_routing.py --export-sub-rules)")
+    parser.add_argument("--cn-geo-fallback", action="store_true", help="Opt-in safe CN fallback (GEOSITE,cn,DIRECT + GEOIP,CN,DIRECT,no-resolve + geosite:cn DoH) before MATCH,PROXY")
     parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Path to base Clash YAML template")
     parser.add_argument("--output", "-o", type=Path, help="Output path for generated Clash profile YAML")
     parser.add_argument("--no-apple-direct", action="store_true", help="Remove Apple/iCloud DIRECT rules")
     parser.add_argument("--no-docker-direct", action="store_true", help="Remove Docker CN DIRECT rules")
     parser.add_argument("--no-remote-direct", action="store_true", help="Remove UURemote/ToDesk/AweSun DIRECT rules")
+    parser.add_argument("--no-tailscale-direct", action="store_true", help="Remove Tailscale direct & DNS fake-ip-filter rules")
     parser.add_argument("--extra-direct", action="append", default=[], help="Additional Clash DIRECT rule (repeatable, e.g. from scan_split_routing.py)")
     parser.add_argument("--extra-direct-file", type=Path, help="File containing newline-separated Clash DIRECT rules to merge")
     parser.add_argument("--allow-non-routeguard", action="store_true", help="Warn instead of failing on RouteGuard constraints")
+    parser.add_argument("--skip-mihomo-test", action="store_true", help="Skip automatic verge-mihomo -t kernel syntax validation")
     parser.add_argument("--check-only", action="store_true", help="Validate nodes and print sanitized JSON without writing output")
     args = parser.parse_args()
+
+    sub_urls = [u.strip() for u in (args.sub_url or []) if u and u.strip()]
 
     if args.single and (args.front or args.landing):
         print("錯誤：--single 與 --front/--landing 不可同時使用", file=sys.stderr)
@@ -710,8 +732,8 @@ def main() -> int:
     if not args.check_only and not args.output:
         print("錯誤：請指定 --output <輸出路徑> 或使用 --check-only", file=sys.stderr)
         return 2
-    if not (args.sub_url or "").strip() and not args.allow_single_group:
-        print("錯誤：標準三軌模式必須提供 --sub-url <普通機場訂閱連結>（幫美國家寬分流高流量）；僅在使用者明確書面放棄普通機場分流時才可加 --allow-single-group", file=sys.stderr)
+    if not sub_urls and not args.allow_single_group:
+        print("錯誤：標準三軌模式必須提供 --sub-url <普通機場訂閱連結>（支援重複傳入多條訂閱自動容災）；僅在使用者明確書面放棄普通機場分流時才可加 --allow-single-group", file=sys.stderr)
         return 2
 
     nodes = []
@@ -781,17 +803,19 @@ def main() -> int:
         else:
             validated_extra_other.append(r)
 
-    # Parse & validate optional secondary airport subscription & high-traffic offload rules
-    sub_url = (args.sub_url or "").strip()
+    # Parse & validate optional secondary airport subscription(s) & high-traffic offload rules
     sub_name = args.sub_name.strip() or "日常高流量"
     validated_sub_rules = []
     seen_sub = set()
     chosen_sub_cats = []
 
-    if sub_url:
-        if not (sub_url.startswith("http://") or sub_url.startswith("https://")):
-            errors.append("[普通機場訂閱] --sub-url 必須為 http:// 或 https:// 訂閱連結")
-        else:
+    if sub_urls:
+        bad_url = False
+        for u in sub_urls:
+            if not (u.startswith("http://") or u.startswith("https://")):
+                errors.append("[普通機場訂閱] --sub-url 必須為 http:// 或 https:// 訂閱連結")
+                bad_url = True
+        if not bad_url:
             raw_cats = [c.strip().lower() for c in (args.sub_categories or "").split(",") if c.strip()]
             raw_sub_entries = []
             for cat in raw_cats:
@@ -847,15 +871,20 @@ def main() -> int:
 
     report = {
         "mode": "single-node" if args.single else "two-hop",
-        "routingTopology": "two-group-with-airport-offload" if sub_url else "single-group",
+        "routingTopology": "two-group-with-airport-offload" if sub_urls else "single-group",
         "routeguardCompatible": (not args.single) and (len(errors) == 0) and (len(warnings) == 0),
+        "tailscaleDirect": not args.no_tailscale_direct,
+        "cnGeoFallback": bool(args.cn_geo_fallback),
         "nodes": [sanitize_node_summary(n) for n in nodes],
         "proxyGroupMembers": group_members,
         "extraDirectRulesAdded": validated_extra_proc + validated_extra_other,
         "airportSub": {
-            "enabled": bool(sub_url),
-            "groupName": sub_name if sub_url else None,
-            "url": "<redacted>" if sub_url else None,
+            "enabled": bool(sub_urls),
+            "providerCount": len(sub_urls),
+            "groupName": sub_name if sub_urls else None,
+            "strategy": args.sub_strategy if sub_urls else None,
+            "excludeJunkNodes": bool(args.sub_exclude_filter) if sub_urls else False,
+            "urls": ["<redacted>"] * len(sub_urls),
             "categories": chosen_sub_cats,
             "rulesCount": len(validated_sub_rules),
         },
@@ -878,6 +907,9 @@ def main() -> int:
         template_text = strip_optional_block(template_text, "DOCKER")
     if args.no_remote_direct:
         for tag in ("REMOTE_DNS", "REMOTE_FAKEIP", "REMOTE_APPS", "REMOTE_DOMAINS"):
+            template_text = strip_optional_block(template_text, tag)
+    if args.no_tailscale_direct:
+        for tag in ("TAILSCALE_DNS", "TAILSCALE_FAKEIP", "TAILSCALE_RULES"):
             template_text = strip_optional_block(template_text, tag)
     template_text = strip_optional_markers(template_text)
 
@@ -903,45 +935,105 @@ def main() -> int:
     if other_to_insert:
         other_block = "\n  # --- 依本機服務掃描新增之直連網域／IP ---\n" + "\n".join(f"  - {r}" for r in other_to_insert)
 
+    # Dynamic DNS nameserver-policy & fake-ip-filter additions (CF Tunnel / Steam / linux.do / geosite:cn)
+    extra_ns_lines = []
+    extra_fakeip_lines = []
+    if sub_urls:
+        sub_doh = f"https://1.1.1.1/dns-query#{sub_name}"
+        if "dev_downloads" in chosen_sub_cats:
+            for d in CF_TUNNEL_DOMAINS:
+                extra_fakeip_lines.append(f"    - '{d}'")
+                extra_ns_lines.append(f"    '{d}':")
+                extra_ns_lines.append(f"      - {yaml_quote(sub_doh)}")
+            extra_ns_lines.append("    '+.linux.do':")
+            extra_ns_lines.append(f"      - {yaml_quote(sub_doh)}")
+        if "gaming" in chosen_sub_cats:
+            for d in STEAM_DNS_DOMAINS:
+                extra_ns_lines.append(f"    '{d}':")
+                extra_ns_lines.append(f"      - {yaml_quote(sub_doh)}")
+    if args.cn_geo_fallback:
+        extra_ns_lines.extend([
+            "    'geosite:cn':",
+            "      - https://dns.alidns.com/dns-query#DIRECT",
+            "      - https://doh.pub/dns-query#DIRECT",
+        ])
+
+    extra_ns_block = "\n".join(extra_ns_lines)
+    extra_fakeip_block = "\n".join(extra_fakeip_lines)
+
     final_yaml = template_text.replace("# __PROXIES_BLOCK__", proxies_yaml).replace(
         "      # __PROXY_GROUP_MEMBERS__", members_yaml
     ).replace(
         "# __PROXY_GROUP_MEMBERS__", members_yaml
     )
 
-    if sub_url:
-        auto_group_name = f"⚡ {sub_name}-自动测速"
-        providers_block = "\n".join([
-            "proxy-providers:",
-            "  airport-sub:",
-            "    type: http",
-            f"    url: {yaml_quote(sub_url)}",
-            "    path: ./providers/airport-sub.yaml",
-            "    interval: 86400",
-            "    health-check:",
-            "      enable: true",
-            "      url: https://www.gstatic.com/generate_204",
-            "      interval: 300",
-            "      timeout: 5000",
-            "",
-        ])
-        sub_groups_block = "\n".join([
+    if extra_ns_block:
+        final_yaml = final_yaml.replace("# __EXTRA_NAMESERVER_POLICY__", extra_ns_block)
+    else:
+        final_yaml = final_yaml.replace("# __EXTRA_NAMESERVER_POLICY__\n", "").replace("# __EXTRA_NAMESERVER_POLICY__", "")
+    if extra_fakeip_block:
+        final_yaml = final_yaml.replace("# __EXTRA_FAKE_IP_FILTER__", extra_fakeip_block)
+    else:
+        final_yaml = final_yaml.replace("# __EXTRA_FAKE_IP_FILTER__\n", "").replace("# __EXTRA_FAKE_IP_FILTER__", "")
+    # Clean empty nameserver-policy header if all optional blocks were disabled
+    final_yaml = re.sub(r"(?m)^  nameserver-policy:\n(?=  fake-ip-filter:)", "", final_yaml)
+
+    if sub_urls:
+        provider_names = []
+        prov_lines = ["proxy-providers:"]
+        for idx, u in enumerate(sub_urls, 1):
+            pname = "airport-sub" if len(sub_urls) == 1 else f"airport-sub-{idx}"
+            provider_names.append(pname)
+            prov_lines.extend([
+                f"  {pname}:",
+                "    type: http",
+                f"    url: {yaml_quote(u)}",
+                f"    path: ./providers/{pname}.yaml",
+                "    interval: 21600",
+                "    proxy: DIRECT",
+                "    size-limit: 1500000",
+                "    header:",
+                "      User-Agent:",
+                "        - Clash Verge/v2.4",
+            ])
+            if args.sub_filter:
+                esc_flt = args.sub_filter.replace("'", "''")
+                prov_lines.append(f"    filter: '{esc_flt}'")
+            if args.sub_exclude_filter:
+                esc_ex = args.sub_exclude_filter.replace("'", "''")
+                prov_lines.append(f"    exclude-filter: '{esc_ex}'")
+            prov_lines.extend([
+                "    health-check:",
+                "      enable: true",
+                "      url: https://cp.cloudflare.com/generate_204",
+                "      interval: 180",
+                "      timeout: 3000",
+                "      lazy: true",
+                "      expected-status: 204",
+            ])
+        providers_block = "\n".join(prov_lines) + "\n"
+
+        # Single clean unified group supporting 1 or 2+ airports (no bloated child groups)
+        sub_group_lines = [
             f"  - name: {yaml_quote(sub_name)}",
-            "    type: select",
-            "    proxies:",
-            f"      - {yaml_quote(auto_group_name)}",
-            "      - PROXY",
+            f"    type: {args.sub_strategy}",
             "    use:",
-            "      - airport-sub",
-            f"  - name: {yaml_quote(auto_group_name)}",
-            "    type: url-test",
-            "    use:",
-            "      - airport-sub",
-            "    url: https://www.gstatic.com/generate_204",
-            "    interval: 300",
-            "    tolerance: 50",
+        ]
+        for pname in provider_names:
+            sub_group_lines.append(f"      - {pname}")
+        sub_group_lines.extend([
+            "    url: https://cp.cloudflare.com/generate_204",
+            "    interval: 180" if args.sub_strategy == "fallback" else "    interval: 300",
+            "    timeout: 3000",
             "    lazy: true",
+            "    expected-status: 204",
         ])
+        if args.sub_strategy == "fallback":
+            sub_group_lines.append("    max-failed-times: 2")
+        else:
+            sub_group_lines.append("    tolerance: 50")
+        sub_groups_block = "\n".join(sub_group_lines)
+
         sub_rules_block = ""
         if validated_sub_rules:
             sub_rules_block = (
@@ -965,6 +1057,16 @@ def main() -> int:
             .replace("# __SUB_PROXY_RULES_BLOCK__", "")
         )
 
+    if args.cn_geo_fallback:
+        cn_geo_block = "\n".join([
+            "  # ================= 5.8 安全國內兜底（需 geosite.dat / Country.mmdb；no-resolve 防止外網 DNS 洩漏） =================",
+            "  - GEOSITE,cn,DIRECT",
+            "  - GEOIP,CN,DIRECT,no-resolve",
+        ])
+        final_yaml = final_yaml.replace("# __CN_GEO_FALLBACK_BLOCK__", cn_geo_block)
+    else:
+        final_yaml = final_yaml.replace("# __CN_GEO_FALLBACK_BLOCK__\n", "").replace("# __CN_GEO_FALLBACK_BLOCK__", "")
+
     if proc_block:
         final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__", proc_block)
     else:
@@ -978,6 +1080,49 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(final_yaml, encoding="utf-8")
     os.chmod(out_path, 0o600)
+
+    # Best-effort offline Mihomo kernel syntax validation if Clash Verge is installed
+    mihomo_bin = Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
+    clash_data_dir = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+    if args.skip_mihomo_test:
+        report["mihomoValidation"] = "skipped_by_flag"
+    elif not mihomo_bin.is_file():
+        report["mihomoValidation"] = "skipped_clash_verge_not_installed"
+    else:
+        # Prepare a temporary test dir symlinking geo files if readable, so we never write to Clash data dir
+        tdir = Path(tempfile.mkdtemp(prefix="mihomo-validate-"))
+        try:
+            geo_ready = False
+            for gfn in ("Country.mmdb", "geoip.dat", "geosite.dat", "ASN.mmdb"):
+                src = clash_data_dir / gfn
+                try:
+                    if src.is_file():
+                        os.symlink(src, tdir / gfn)
+                        if gfn == "geosite.dat":
+                            geo_ready = True
+                except OSError:
+                    pass
+            if args.cn_geo_fallback and not geo_ready:
+                report["mihomoValidation"] = "skipped_geosite_unreadable_in_current_env"
+            else:
+                res = subprocess.run(
+                    [str(mihomo_bin), "-t", "-d", str(tdir), "-f", str(out_path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                combined = (res.stdout or "") + "\n" + (res.stderr or "")
+                if res.returncode == 0:
+                    report["mihomoValidation"] = "passed"
+                elif any(tok in combined.lower() for tok in ("operation not permitted", "no such host", "network is unreachable", "can't download", "download mmdb", "geosite")):
+                    report["mihomoValidation"] = "skipped_offline_or_sandbox"
+                else:
+                    report["mihomoValidation"] = "failed"
+                    report["errors"].append(f"[Mihomo 內核校驗失敗] {combined.strip()[-400:]}")
+                    print(json.dumps(report, ensure_ascii=False, indent=2))
+                    return 1
+        except Exception as exc:
+            report["mihomoValidation"] = f"skipped_error:{exc}"
+        finally:
+            shutil.rmtree(tdir, ignore_errors=True)
 
     report["outputPath"] = str(out_path)
     print(json.dumps(report, ensure_ascii=False, indent=2))

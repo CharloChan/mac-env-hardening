@@ -101,10 +101,10 @@ description: >-
 2. **⛔ CHECKPOINT 1（全流程唯一參數、5 層分流與 `sudo` 總確認）**：
    回報掃描摘要（衝突代理、舊 Claude 殘留、5 層軟體／常駐服務／雲盤與 CLI／開發鏡像／瀏覽器高頻站點結果），一次確認（未收到回覆不修改系統；已有選擇題工具優先用卡片）：
    - **① 前置 ＋ 落地節點**（分享連結或 YAML；單節點須明告不相容 RouteGuard）
-   - **② 普通機場訂閱連結 ＋ 省流分類（必問必配，嚴禁跳過！）**：請使用者提供 1 個普通機場訂閱連結（`http://` 或 `https://`），並確認要分流進 **`日常高流量`** 分組替美國家寬省流量的分類（預設全開，可指定增減）：`dev_downloads`（GitHub/Docker/HuggingFace 大檔下載）、`gaming`（Steam/Epic/Battle.net）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（IG/Telegram/Discord/Reddit）。**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／金融／RouteGuard 自檢站由腳本硬鎖定在美區家寬 `PROXY`，絕不分流！** *(除非使用者明確書面表示沒有普通機場並要求改單組，否則不得略過此項。)*
+   - **② 普通機場訂閱連結 ＋ 省流分類（必問必配，嚴禁跳過！）**：請使用者提供 **1 個（或 2+ 個，可自動合併單組高可用容災）** 普通機場訂閱連結（`http://` 或 `https://`），並確認要分流進 **`日常高流量`** 單一分組（預設 `fallback` 穩定優先，自動剔除剩餘流量／到期／免費等垃圾節點，可改 `--sub-strategy url-test`）替美國家寬省流量的分類（預設全開，可指定增減）：`dev_downloads`（GitHub/Docker/HuggingFace/CF Tunnel/Adobe/linux.do，自動補 CF Tunnel `fake-ip-filter` 與專屬 DoH）、`gaming`（Steam/Epic/Battle.net，自動補 Steam DoH）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（X/IG/FB/Telegram/Discord/Reddit）。**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／reCAPTCHA／金融／RouteGuard 自檢站由腳本硬鎖定在美區家寬 `PROXY`，絕不分流！** *(僅使用者明確書面表示沒有普通機場才允許 `--allow-single-group`。)*
    - **③ 衝突代理處置**（僅偵測到 FlClash 等時必問：停用退出舊代理，統一裝 Clash Verge Rev）
    - **④ 舊 Claude 與風控加固處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清帳號`；若體檢 `[7]` 偵測到獨立 `claude` CLI `< 2.1.354`、殘留 `.oauth_refresh.lock` 或高危監控軟體（`CodexBar/OpenUsage/Orca/Magpie`），一併確認自動升級 CLI、停用／卸載監控、寫入 `Bash(security:*)` 拒絕規則，及清理時於 Stage 5 自動清除 Chrome 的 Anthropic／`portal.anthropic.com` 站點資料。
-   - **⑤ 目標時區、防護等級與可選開關**（回覆「全部默認」即可）：時區預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護，可改基礎版）；Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
+   - **⑤ 目標時區、防護等級與可選開關**（回覆「全部默認」即可）：時區預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護，可改基礎版）；Apple 直連（開）、Tailscale 進程/域名直連與 `fake-ip-filter`（開，防 DERP 偷跑家寬）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）、安全國內兜底 `--cn-geo-fallback`（選配，需已下載 `geosite.dat`，加入 `GEOSITE,cn,DIRECT` ＋ `GEOIP,CN,DIRECT,no-resolve` 減少冷門國內 CDN 誤走家寬）
    - **⑥ 3 維度本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 歷史足跡（`HTTPStorages` 連網套件／網路 CLI／舊代理自訂 `DIRECT`）、`[9]` 即時外連進程與 Clash 誤走代理審計、`[10]` 瀏覽器近 60 天高頻國內網域、`[11]` 普通機場高流量分流建議、`[3]` 權衡項與 `[7]` 未分類第三方（確認全部採用 / 指定增刪，需繼承舊代理規則加 `legacy_direct` / 僅標準 864 條白名單）
    - **⑦ 全流程 `sudo` 預授權**：列出上方 `--dry-run` 之 `sudo` 指令 ＋（完整版）`sudo installer -pkg "$HOME/Downloads/santa-latest.pkg" -target /` ＋（若選卸載）`sudo rm -rf "/Applications/Claude.app"`，一次確認後全程自動執行。
 3. **收到回覆 → 啟動自動衝刺 Batch 1（一路連續執行到 `CHECKPOINT 2`，中間不要停！）**：
@@ -113,10 +113,10 @@ description: >-
    /usr/bin/python3 ./scripts/scan_split_routing.py --scan-browser-history \
      --export-rules /tmp/extra-direct-rules.txt --include recommended,browser_cn
 
-   # 生成標準三軌配置（必帶 --sub-url 與 --sub-categories；依選擇附加 --no-apple-direct / --no-docker-direct / --no-remote-direct）
+   # 生成標準三軌配置（--sub-url 可重複傳入多條訂閱自動容災；依選擇附加 --sub-strategy url-test / --cn-geo-fallback / --no-apple-direct / --no-docker-direct / --no-remote-direct / --no-tailscale-direct）
    /usr/bin/python3 ./scripts/build_clash_profile.py \
      --front "<前置>" --landing "<落地>" \
-     --sub-url "<普通機場訂閱網址>" \
+     --sub-url "<主機場訂閱網址>" \
      --sub-categories "dev_downloads,gaming,media,social_media" \
      --extra-direct-file /tmp/extra-direct-rules.txt \
      --output "$HOME/Downloads/us-tun-profile.yaml"

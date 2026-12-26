@@ -27,7 +27,7 @@ open -a "Clash Verge"
 3. **Clash Verge 系統設定**：
    - **開啟**：服務模式（Service Mode）、TUN 模式（TUN Mode）、開機自啟、靜默啟動、切換節點自動斷開舊連線（`auto_close_connection`）。
    - **關閉**：系統代理（System Proxy）、外部控制器（`enable_external_controller`）、**全域覆寫 DNS（`enable_dns_settings`）與新版 v2.5+ 單一配置覆寫 DNS（`profile_dns_settings`）**。
-4. **代理分組**：確認 `PROXY` 主組預設選中 **`落地节点`**（同組亦顯示 `前置节点` 供查看與測速，日常出口請維持選中 `落地节点`），並確認 **`日常高流量`** 分組預設選中 `⚡ 日常高流量-自动测速`（或你偏好的香港／日本／新加坡低延遲機場節點）。
+4. **代理分組**：確認 `PROXY` 主組預設選中 **`落地节点`**（同組亦顯示 `前置节点` 供查看與測速，日常出口請維持選中 `落地节点`），並確認單一合併的 **`日常高流量`** 分組（預設 `fallback` 穩定容災，支援多機場自動接手且已剔除資訊／免費垃圾節點）處於健康節點。
 
 驗證 Stage 2 + Stage 3 通過後：
 - 實測 `curl -fsS --max-time 8 https://ipinfo.io/json`；若出口 IP 時區與本機不一致，立刻用已預授權的 `sudo systemsetup -settimezone "<IP_TZ>"` 自動對齊！
