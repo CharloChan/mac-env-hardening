@@ -103,7 +103,7 @@ description: >-
    - **① 前置 ＋ 落地節點**（分享連結或 YAML；單節點須明告不相容 RouteGuard）
    - **② 普通機場訂閱連結 ＋ 省流分類（必問必配，嚴禁跳過！）**：請使用者提供 1 個普通機場訂閱連結（`http://` 或 `https://`），並確認要分流進 **`日常高流量`** 分組替美國家寬省流量的分類（預設全開，可指定增減）：`dev_downloads`（GitHub/Docker/HuggingFace 大檔下載）、`gaming`（Steam/Epic/Battle.net）、`media`（YouTube/Netflix/Spotify/TikTok）、`social_media`（IG/Telegram/Discord/Reddit）。**核心 AI（Claude/ChatGPT/Codex/Cursor）與 Google 帳號／金融／RouteGuard 自檢站由腳本硬鎖定在美區家寬 `PROXY`，絕不分流！** *(除非使用者明確書面表示沒有普通機場並要求改單組，否則不得略過此項。)*
    - **③ 衝突代理處置**（僅偵測到 FlClash 等時必問：停用退出舊代理，統一裝 Clash Verge Rev）
-   - **④ 舊 Claude 處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清理`
+   - **④ 舊 Claude 與風控加固處理**（0 殘留且未安裝自動跳過）：`A. 清痕跡留 App (--keep-skills)` / `B. 清痕跡＋徹底卸載 (--uninstall-apps，可加 --wipe-all)` / `C. 暫不清帳號`；若體檢 `[7]` 偵測到獨立 `claude` CLI `< 2.1.354`、殘留 `.oauth_refresh.lock` 或高危監控軟體（`CodexBar/OpenUsage/Orca/Magpie`），一併確認自動升級 CLI、停用／卸載監控、寫入 `Bash(security:*)` 拒絕規則，及清理時於 Stage 5 自動清除 Chrome 的 Anthropic／`portal.anthropic.com` 站點資料。
    - **⑤ 目標時區、防護等級與可選開關**（回覆「全部默認」即可）：時區預設 `America/Los_Angeles` ＋ **完整版**（Santa＋線路保護，可改基礎版）；Apple 直連（開）、禁休眠 `disablesleep 1`（開）、遠控直連（開；無 Docker/OrbStack 時建議 `--no-docker-direct`）
    - **⑥ 3 維度本機分流建議勾選**：列出 `[2]` 國內軟體／開發鏡像、`[5]` 背景服務／雲盤／雲端 CLI、`[8]` 歷史足跡（`HTTPStorages` 連網套件／網路 CLI／舊代理自訂 `DIRECT`）、`[9]` 即時外連進程與 Clash 誤走代理審計、`[10]` 瀏覽器近 60 天高頻國內網域、`[11]` 普通機場高流量分流建議、`[3]` 權衡項與 `[7]` 未分類第三方（確認全部採用 / 指定增刪，需繼承舊代理規則加 `legacy_direct` / 僅標準 864 條白名單）
    - **⑦ 全流程 `sudo` 預授權**：列出上方 `--dry-run` 之 `sudo` 指令 ＋（完整版）`sudo installer -pkg "$HOME/Downloads/santa-latest.pkg" -target /` ＋（若選卸載）`sudo rm -rf "/Applications/Claude.app"`，一次確認後全程自動執行。
@@ -126,9 +126,9 @@ description: >-
 
 ### Stage 2 & Stage 3（Batch 1 續跑）：系統偽裝 ＋ 清舊 Claude ＋ 下載 Clash Verge Rev
 1. 若未裝 Xcode CLT，觸發 `xcode-select --install`（於 `CHECKPOINT 2` 一併點完）。
-2. 執行系統偽裝與全網卡關 IPv6／系統代理（依 `CHECKPOINT 1` 調整 `--tz` / `--no-disable-sleep`）：
+2. 執行系統偽裝（含關 Mail 遠端載圖防追蹤像素）、Claude 風控自動加固（清 `.oauth_refresh.lock`、寫入 `Bash(security:*)`；若偵測到高危監控軟體並經確認追加 `--stop-risk-monitors` 或 `--uninstall-risk-monitors`）與全網卡關 IPv6／系統代理：
    ```zsh
-   ./scripts/harden_system.sh --system --tz "<TARGET_TZ>"
+   ./scripts/harden_system.sh --system --claude-guard --tz "<TARGET_TZ>"
    ```
 3. *(若選清理／卸載舊 Claude)* 確認無運行進程後執行：
    ```zsh
@@ -142,7 +142,7 @@ description: >-
    先讀 [stage-playbooks.md 第 2 節](./references/stage-playbooks.md)，一次彈出定位視窗與 `Clash Verge`，請使用者關閉定位總開關、退衝突代理、匯入 `us-tun-profile.yaml` 並開服務＋TUN（Tier 1 可代點 Clash Verge）後回覆「好了」。
 6. **收到回覆 → 啟動自動衝刺 Batch 2（先聯合驗收 Stage 2+3，全過立刻進 Stage 4+5，勿停頓！）**：
    - 驗收：`xcode-select -p` 为 `0`、`CoreLocation` 輸出 `false`、`scutil --nwi` 零 IPv6、`scutil --proxy` 全 `0`、`verge-mihomo.sock` 與 `198.18.0.1` 存在、`clash-verge.yaml` 不變量通過、*(若有清 Claude)* `claude_clean.sh --audit --strict` 歸零。
-   - 實測 `curl -fsS --max-time 8 https://ipinfo.io/json`；若出口時區與本機不同，自動執行 `sudo systemsetup -settimezone "<IP_TZ>"` 對齊；驗證通過即 `rm -f "$HOME/Downloads/us-tun-profile.yaml"`。
+   - 實測 `curl -fsS --max-time 8 https://ipinfo.io/json`；若出口時區與本機不同，自動執行 `sudo systemsetup -settimezone "<IP_TZ>"` 對齊；若 Stage 1 偵測到獨立 `claude` CLI `< 2.1.354` 且獲確認，趁此刻代理已通且 RouteGuard 尚未鎖定，自動執行 `./scripts/harden_system.sh --claude-guard --upgrade-claude-cli` 升至安全版；驗證通過即 `rm -f "$HOME/Downloads/us-tun-profile.yaml"`。
 
 ### Stage 4（Batch 2 續跑）：走代理批量安裝 Chrome ＋ Santa ＋ RouteGuard
 1. 基礎版執行 `./scripts/download_deps.sh chrome`；完整版執行：
@@ -159,7 +159,7 @@ description: >-
    ```
 2. 依 [stage-playbooks.md 第 3 節](./references/stage-playbooks.md) 完成 5 項實作目標（`chrome://policy`、`chrome://settings/content/location` 真封鎖、Google 搜尋地區 `United States`、Google 活動與時間軸關閉、2026 Meta FB/IG 關閉「來自其他商企的動態」）：
    - **Tier 1**：直接操作主 Chrome 完成，不中斷直衝下一階段。
-   - **Tier 2**：執行 `node ./scripts/chrome_antipoison.mjs --open-debug` → **`⛔ CHECKPOINT 2.5`**（請勾選遠端除錯）→ 執行 `node ./scripts/chrome_antipoison.mjs --apply --keep-login-tabs`（全過自動關閉並驗證釋放 `9222` 端口）。
+   - **Tier 2**：執行 `node ./scripts/chrome_antipoison.mjs --open-debug` → **`⛔ CHECKPOINT 2.5`**（請勾選遠端除錯）→ 執行 `node ./scripts/chrome_antipoison.mjs --apply --keep-login-tabs`（若 Stage 2 有清舊 Claude，自動追加 `--clear-claude-site-data` 精準清零 Chrome 的 `claude.ai`／`.anthropic.com`／`portal.anthropic.com` Cookie 與 IndexedDB；全過自動關閉並驗證釋放 `9222` 端口）。
 3. **Stage 5 門檻**：`defaults read com.google.Chrome` 到位、5 項目標確認完成（或明確回報 Meta/Google 未登入）、`9222` 端口已關。*(基礎版直接跳 Stage 8 `--mode basic --strict` 驗收收官！)*
 
 ### Stage 6 & Stage 7：（完整版）合併一次完成 Santa 授權 ＋ RouteGuard 啟用

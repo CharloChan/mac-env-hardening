@@ -50,7 +50,7 @@ open -a "Clash Verge"
 - **Tier 1（路徑 A）**：直接操作主 Chrome 開新分頁（不關既有分頁）完成上述 5 項，不需開 `9222`。
 - **Tier 2（路徑 B）**：
   1. `node ./scripts/chrome_antipoison.mjs --open-debug` → **`⛔ CHECKPOINT 2.5`** 請使用者勾選「Allow remote debugging for this browser instance」。
-  2. `node ./scripts/chrome_antipoison.mjs --apply --keep-login-tabs`（多帳號加 `--authuser 1`；Meta 補登入後跑 `--apply --only-meta`；若 Chrome 跳出「Allow remote debugging」短期授權提示，腳本會等待最多 60 秒）。
+  2. `node ./scripts/chrome_antipoison.mjs --apply --keep-login-tabs`（若本次同時清理了舊 Claude，追加 `--clear-claude-site-data` 一次精準清零 `claude.ai`／`.anthropic.com`／`portal.anthropic.com` Cookie 與 IndexedDB；多帳號加 `--authuser 1`；Meta 補登入後跑 `--apply --only-meta`；若 Chrome 跳出「Allow remote debugging」短期授權提示，腳本會等待最多 60 秒）。
   3. 全部完成且無待登入項時，腳本會自動嘗試取消勾選並 TCP 實測確認 `127.0.0.1:9222` 關閉（或單獨跑 `--disable-debug`）。
 - **Tier 3（路徑 C）**：提供 5 個網址由使用者逐項點擊確認。
 
@@ -86,12 +86,18 @@ open -a "线路保护"
 
 ## 5. 獨立模式執行指引（模式 B / C / D / E）
 
-### 模式 B：獨立清理／卸載本地 Claude（7 層殘留）
-1. 唯讀掃描：`./scripts/claude_clean.sh --audit`
+### 模式 B：獨立清理／卸載本地 Claude（7 層殘留 ＋ Chrome 精準清站點資料）
+1. 唯讀掃描：`./scripts/claude_clean.sh --audit`（若僅遇 401/429 鎖檔急救，直接跑 `./scripts/claude_clean.sh --fix-lock-only` 即可，不動帳號與對話）
 2. **`⛔ CHECKPOINT`**：展示全部殘留清單；確認已退出全部 Claude / Claude Switch 進程且 RouteGuard 非 `GUARDED`，並確認模式：
    - **只清痕跡留 App**：`./scripts/claude_clean.sh --clean --yes --keep-skills`（可改 `--wipe-all` / `--keep-switch`）
    - **清空痕跡 ＋ 徹底卸載 App 與 CLI 本體**：`./scripts/claude_clean.sh --clean --yes --uninstall-apps`（連同 `Claude.app`、`Claude Switch.app` 與原生／Homebrew／npm／pnpm／bun 版 `claude` CLI 一併卸載；若 `/Applications` 需 `sudo rm -rf` 先確認再執行）
-3. 自動複檢歸零，並提醒刪除 `~/.zshrc` 舊憑證環境變數與瀏覽器 `claude.ai`/`anthropic.com` Cookie。
+3. 自動複檢歸零後，接續執行 Chrome 瀏覽器層精準清理（不影響其他網站登入態，跑完自動關閉 `9222`）：
+   ```zsh
+   node ./scripts/chrome_antipoison.mjs --open-debug
+   # 使用者勾選遠端除錯後：
+   node ./scripts/chrome_antipoison.mjs --clear-claude-only
+   ```
+   最後提醒檢查 `~/.zshrc` 舊憑證環境變數，並切記**換新號後嚴禁執行 `claude --resume`**。
 
 ### 模式 C：獨立唯讀體檢（零修改）
 同時執行（絕不修改任何系統設定）：

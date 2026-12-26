@@ -6,6 +6,7 @@
 #
 # Usage:
 #   claude_clean.sh --audit [--strict] [--uninstall-apps]
+#   claude_clean.sh --fix-lock-only
 #   claude_clean.sh --clean --yes [--keep-skills | --wipe-all] [--keep-switch] [--include-cli-binary] [--uninstall-apps] [--no-reset-tcc]
 
 set -uo pipefail
@@ -28,6 +29,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --audit)              ACTION="audit"; shift ;;
     --clean)              ACTION="clean"; shift ;;
+    --fix-lock-only)      ACTION="fix-lock"; shift ;;
     --yes)                CONFIRMED=1; shift ;;
     --strict)             STRICT=1; shift ;;
     --keep-skills)        KEEP_SKILLS=1; shift ;;
@@ -43,10 +45,12 @@ while [[ $# -gt 0 ]]; do
       cat <<'EOF'
 用法:
   claude_clean.sh --audit [--strict] [--uninstall-apps]
+  claude_clean.sh --fix-lock-only
   claude_clean.sh --clean --yes [選項]
 
 選項:
   --audit               唯讀掃描本機 6 層 Claude 殘留與已安裝本體（預設，不修改任何檔案）
+  --fix-lock-only       僅安全清除殘留死鎖檔 ~/.claude/.oauth_refresh.lock（不動帳號資料與對話）
   --clean --yes         執行安全清理（需加 --yes 二次確認；會先檢查進程與線路保護狀態）
   --keep-skills         清理 ~/.claude 時保留 skills/ 與 CLAUDE.md（預設開啟）
   --wipe-all            連同 ~/.claude/skills 與 CLAUDE.md 一起徹底清空
@@ -395,7 +399,7 @@ run_audit() {
   echo ""
   echo "================================================================"
   echo " 掃描彙總: 偵測到殘留項目數 = ${found_total}"
-  echo " 提醒 [瀏覽器層]: 請同步清理 Chrome/Safari 中 claude.ai、.anthropic.com（ajs_anonymous_id）、portal.anthropic.com（anthropic-device-id / IndexedDB / LocalStorage）、console.anthropic.com 與 Claude 擴展儲存，或建立全新 Chrome Profile"
+  echo " 提醒 [瀏覽器層]: 可執行 node ./scripts/chrome_antipoison.mjs --clear-claude-only 精準自動清除 Chrome 中 claude.ai、.anthropic.com（ajs_anonymous_id）、portal.anthropic.com（anthropic-device-id / IndexedDB / LocalStorage）與 console.anthropic.com，不影響其他網站"
   echo " 提醒 [換號防連坐]: 換新號後嚴禁執行 claude --resume（會帶入舊被封號 session_id）；遇 401/429 切勿連續狂點 /login"
   echo "================================================================"
 
@@ -580,8 +584,27 @@ run_clean() {
   run_audit
 }
 
+run_fix_lock_only() {
+  local lock_path="$HOME/.claude/.oauth_refresh.lock"
+  local procs
+  procs="$(list_running_claude_procs)"
+  if [[ -n "$procs" ]]; then
+    echo "[FAIL] 偵測到仍有運行中的 Claude 進程，請先完全退出後再清除鎖檔：" >&2
+    echo "$procs" >&2
+    return 1
+  fi
+  if [[ -e "$lock_path" ]]; then
+    rm -rf "$lock_path"
+    echo "[OK] 已安全移除殘留 OAuth 鎖檔: $lock_path（未影響任何帳號憑證與對話；請再單次執行 /login，切勿連點）"
+  else
+    echo "[CLEAN] 未發現殘留鎖檔: $lock_path"
+  fi
+}
+
 if [[ "$ACTION" == "audit" ]]; then
   run_audit
+elif [[ "$ACTION" == "fix-lock" ]]; then
+  run_fix_lock_only
 else
   run_clean
 fi

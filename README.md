@@ -1,6 +1,6 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／卸載與底層線路熔斷保護的 **標準 AI Agent Skill（v2.2）**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固與底層線路熔斷保護的 **標準 AI Agent Skill（v2.3）**。
 
 遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
@@ -10,10 +10,12 @@
 
 1. **系統與網路防洩漏（Stage 2）**
    - 鎖定目標美國時區（預設 `America/Los_Angeles`）、關閉自動依位置設時區、統一語系地區（`en_US` / `US`）
-   - 關閉定位服務、Siri、Apple 個人化廣告、診斷回傳與可選停用系統休眠（`disablesleep 1`）
+   - 關閉定位服務、Siri、Apple 個人化廣告、診斷回傳、Apple Mail 遠端圖片自動載入（防郵件追蹤像素）與可選停用系統休眠（`disablesleep 1`）
    - 全網路介面禁用 IPv6、清空系統代理與國內靜態 DNS
-2. **本地 Claude 6 層清空 ＋ 可選徹底卸載（Stage 1/2 或獨立模式 B）**
-   - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋、Claude Code CLI 狀態與 XDG 快取、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒
+2. **本地 Claude 6 層清空 ＋ 風控自動加固 ＋ Chrome 站點精準清理（Stage 1/2/3/5 或獨立模式 B）**
+   - 唯讀掃描並安全清除：Keychain 憑證、Claude Desktop 資料與裝置指紋（`ant-did` / `ant-device-registry.json` / `ccd-ids.json` / `Crashpad` / `sentry`）、Claude Code CLI 狀態與失敗遙測（`telemetry` / `.oauth_refresh.lock`）、系統 `HTTPStorages`/`Caches`/`Preferences`/TCC、`Claude Switch` 與 Shell 憑證環境變數提醒；支援 `--fix-lock-only` 一鍵清除 401 死鎖檔
+   - **Claude 風控自動落地（`harden_system.sh --claude-guard`）**：自動清除殘留 `.oauth_refresh.lock`、向 `~/.claude/settings.json` 冪等寫入 `Bash(security:*)` 防止 Agent 誤讀鑰匙圈、在代理連通且 RouteGuard 未鎖定時自動升級 `< 2.1.354` 獨立 `claude` CLI（`--upgrade-claude-cli`），並支援經確認自動退出／停用自啟／關閉 Orca 輪詢或卸載高危第三方額度監控軟體（`--stop-risk-monitors` / `--uninstall-risk-monitors`）
+   - **Chrome 瀏覽器層精準自動清理（`chrome_antipoison.mjs --clear-claude-site-data` / `--clear-claude-only`）**：透過 CDP 僅清除 `claude.ai`、`.anthropic.com`（`ajs_anonymous_id`）、`portal.anthropic.com`（`anthropic-device-id` / IndexedDB / LocalStorage）與 `console.anthropic.com`，絕不影響其他網站登入態
    - 預設 `--keep-skills` 保留 `~/.claude/skills` 與 `CLAUDE.md`；支援 `--wipe-all` 全清空與 `--uninstall-apps` 徹底卸載 `Claude.app`、`Claude Switch.app` 及原生／Homebrew／npm／pnpm／bun 版 `claude` CLI
 3. **Clash Verge Rev 純 TUN ＋ 標準三軌智慧分流（`DIRECT` / 必配 `日常高流量` 機場 / `PROXY` 美區家寬）＋ 864 條嚴格國內白名單（Stage 1/3）**
    - **強制標配普通機場省流分組（`--sub-url` 必傳）**：Stage 1 必須向使用者收集 1 個普通機場訂閱連結與省流分類，自動建立 `proxy-providers` ＋ `日常高流量`（含 `url-test` 自動測速），預設將開發大檔下載（GitHub/Docker/HuggingFace）、遊戲平台（Steam/Epic）、影音串流（YouTube/Netflix/Spotify/TikTok）、海外社群（IG/Telegram/Discord）分流至普通機場替美國家寬省流量——**同時腳本硬鎖定 Claude / ChatGPT / Codex / Cursor / Google 帳號與 RouteGuard 自檢站點嚴禁分流至機場，100% 保留美區獨享家寬，且所有海外流量仍受 `NETWORK,udp,REJECT` 保護零 UDP 洩漏**！（僅使用者明確書面放棄普通機場時才允許加 `--allow-single-group`。）

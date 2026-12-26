@@ -142,7 +142,8 @@ SIRI="$(defaults read com.apple.assistant.support "Assistant Enabled" 2>/dev/nul
 ADS="$(defaults read com.apple.AdLib allowApplePersonalizedAdvertising 2>/dev/null || echo unknown)"
 DIAG="$(defaults read "/Library/Application Support/CrashReporter/DiagnosticMessagesHistory" AutoSubmit 2>/dev/null || echo unknown)"
 SLEEP_DIS="$(pmset -g 2>/dev/null | awk '/SleepDisabled/{print $2}' || echo unknown)"
-info "FindMyMac=$FMM | Siri=$SIRI | Apple個人化廣告=$ADS | 診斷回傳=$DIAG | SleepDisabled=$SLEEP_DIS"
+MAIL_NO_REMOTE="$(defaults read com.apple.mail-shared DisableURLLoading 2>/dev/null || echo unset)"
+info "FindMyMac=$FMM | Siri=$SIRI | Apple個人化廣告=$ADS | 診斷回傳=$DIAG | Mail禁載遠圖=$MAIL_NO_REMOTE | SleepDisabled=$SLEEP_DIS"
 
 echo ""
 echo "[3] 網路介面、IPv6、系統代理與系統 DNS"
@@ -656,7 +657,21 @@ if oauth_lock.exists():
 else:
     print("PASS|無殘留 ~/.claude/.oauth_refresh.lock 認證鎖檔")
 
-# 5. ANTHROPIC_BASE_URL telemetry split check
+# 5. Claude Code Bash(security:*) Keychain deny-rule check
+settings_file = home / ".claude/settings.json"
+if found_cli or settings_file.is_file():
+    try:
+        import json
+        sdata = json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.is_file() else {}
+        deny_list = ((sdata.get("permissions") or {}).get("deny") or []) if isinstance(sdata, dict) else []
+        if "Bash(security:*)" in deny_list:
+            print("PASS|~/.claude/settings.json 已設定鑰匙圈防越權規則: Bash(security:*)")
+        else:
+            print("INFO|~/.claude/settings.json 尚未設定 Bash(security:*) 拒絕規則（可執行 harden_system.sh --claude-guard 自動寫入，防止 Agent 誤讀鑰匙圈）")
+    except Exception:
+        pass
+
+# 6. ANTHROPIC_BASE_URL telemetry split check
 if os.environ.get("ANTHROPIC_BASE_URL") and os.environ.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") != "1":
     print("WARN|偵測到 ANTHROPIC_BASE_URL 但未設 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1（背景遙測與更新流量仍會直連官方導致特徵割裂）")
 PY

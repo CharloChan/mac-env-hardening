@@ -32,7 +32,9 @@ const getArg = (f, fallback) => {
 
 const MODE_OPEN_DEBUG = hasFlag('--open-debug');
 const MODE_DISABLE_DEBUG = hasFlag('--disable-debug');
-const MODE_APPLY = hasFlag('--apply');
+const MODE_CLEAR_CLAUDE_ONLY = hasFlag('--clear-claude-only');
+const CLEAR_CLAUDE_SITE_DATA = hasFlag('--clear-claude-site-data') || MODE_CLEAR_CLAUDE_ONLY;
+const MODE_APPLY = hasFlag('--apply') || MODE_CLEAR_CLAUDE_ONLY;
 const MODE_CHECK = hasFlag('--check-only') || (!MODE_APPLY && !MODE_DISABLE_DEBUG);
 const KEEP_LOGIN_TABS = hasFlag('--keep-login-tabs');
 const KEEP_DEBUG_OPEN = hasFlag('--keep-debug-open');
@@ -46,7 +48,8 @@ if (hasFlag('--help') || hasFlag('-h')) {
   node chrome_antipoison.mjs --open-debug
   node chrome_antipoison.mjs --disable-debug [--ws URL]
   node chrome_antipoison.mjs --check-only [--ws URL] [--authuser N] [--only-meta | --skip-meta]
-  node chrome_antipoison.mjs --apply [--keep-login-tabs] [--keep-debug-open] [--only-meta | --skip-meta] [--ws URL] [--authuser N]`);
+  node chrome_antipoison.mjs --apply [--clear-claude-site-data] [--keep-login-tabs] [--keep-debug-open] [--only-meta | --skip-meta] [--ws URL] [--authuser N]
+  node chrome_antipoison.mjs --clear-claude-only [--keep-debug-open] [--ws URL]`);
   process.exit(0);
 }
 
@@ -1017,6 +1020,87 @@ async function stepMetaSite(cdp, label, url) {
   }
 }
 
+// 5.5 Precisely clear Claude / Anthropic / portal.anthropic.com cookies & site storage (never touches other sites)
+async function stepClearClaudeSiteData(cdp) {
+  const TARGET_DOMAINS = [
+    'claude.ai',
+    'anthropic.com',
+    'portal.anthropic.com',
+    'console.anthropic.com',
+    'platform.claude.com',
+  ];
+  const TARGET_ORIGINS = [
+    'https://claude.ai',
+    'https://www.claude.ai',
+    'https://anthropic.com',
+    'https://www.anthropic.com',
+    'https://portal.anthropic.com',
+    'https://console.anthropic.com',
+    'https://platform.claude.com',
+  ];
+  const matchesTargetDomain = (domain) => {
+    const d = String(domain || '').toLowerCase().replace(/^\./, '');
+    return TARGET_DOMAINS.some((t) => d === t || d.endsWith('.' + t));
+  };
+
+  let targetId = null;
+  try {
+    const created = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    targetId = created.targetId;
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    await cdp.send('Network.enable', {}, sessionId);
+
+    const { cookies = [] } = await cdp.send('Storage.getCookies', {});
+    const targetCookies = cookies.filter((c) => matchesTargetDomain(c.domain));
+
+    let deletedCookies = 0;
+    const deletedNames = new Set();
+    if (!MODE_CHECK) {
+      for (const c of targetCookies) {
+        try {
+          await cdp.send('Network.deleteCookies', {
+            name: c.name,
+            domain: c.domain,
+            path: c.path || '/',
+          }, sessionId);
+          deletedCookies += 1;
+          deletedNames.add(`${c.domain}:${c.name}`);
+        } catch {}
+      }
+    }
+
+    const clearedOrigins = [];
+    if (!MODE_CHECK) {
+      for (const origin of TARGET_ORIGINS) {
+        try {
+          await cdp.send('Storage.clearDataForOrigin', {
+            origin,
+            storageTypes: 'cookies,local_storage,indexeddb,cache_storage,service_workers,shader_cache',
+          });
+          clearedOrigins.push(origin);
+        } catch {}
+      }
+    }
+
+    const { cookies: afterCookies = [] } = await cdp.send('Storage.getCookies', {});
+    const remainingCount = afterCookies.filter((c) => matchesTargetDomain(c.domain)).length;
+
+    return {
+      status: MODE_CHECK ? (targetCookies.length === 0 ? 'PASS' : 'NEEDS_ACTION') : (remainingCount === 0 ? 'PASS' : 'WARN'),
+      foundCookies: targetCookies.length,
+      deletedCookies,
+      remainingCookies: remainingCount,
+      clearedOriginsCount: clearedOrigins.length,
+      highlightedCleared: Array.from(deletedNames).filter((x) => /ajs_anonymous_id|anthropic-device-id|sessionKey/i.test(x)),
+      note: MODE_CHECK
+        ? `偵測到 ${targetCookies.length} 條 Claude/Anthropic 瀏覽器 Cookie（不影響其他網站）。`
+        : `已精準清除 ${deletedCookies} 條 Claude/Anthropic Cookie 與 ${clearedOrigins.length} 個站點（含 portal.anthropic.com）的 LocalStorage/IndexedDB，未觸碰其他網站。`,
+    };
+  } finally {
+    if (targetId) await closeTab(cdp, targetId);
+  }
+}
+
 // 6. Best-effort automatic disable of chrome://inspect/#remote-debugging + port verification
 async function stepDisableRemoteDebugging(cdp) {
   let host = '127.0.0.1';
@@ -1111,7 +1195,9 @@ async function stepDisableRemoteDebugging(cdp) {
 async function main() {
   const cdp = await CDP.connect(WS_URL);
   const report = {
-    mode: MODE_DISABLE_DEBUG ? 'disable-debug' : (MODE_APPLY ? 'apply' : 'check-only'),
+    mode: MODE_DISABLE_DEBUG
+      ? 'disable-debug'
+      : (MODE_CLEAR_CLAUDE_ONLY ? 'clear-claude-only' : (MODE_APPLY ? 'apply' : 'check-only')),
     authuser: AUTHUSER,
     timestamp: new Date().toISOString(),
     steps: {},
@@ -1126,15 +1212,21 @@ async function main() {
       return;
     }
 
-    if (!ONLY_META) {
-      report.steps.chromePolicy = await stepChromePolicy(cdp);
-      report.steps.chromeLocation = await stepChromeLocationSettings(cdp);
-      report.steps.googleSearchRegion = await stepGoogleSearchRegion(cdp);
-      report.steps.googleActivity = await stepGoogleActivity(cdp);
+    if (CLEAR_CLAUDE_SITE_DATA) {
+      report.steps.claudeBrowserSiteData = await stepClearClaudeSiteData(cdp);
     }
-    if (!SKIP_META) {
-      report.steps.metaFacebook = await stepMetaSite(cdp, 'Facebook', 'https://accountscenter.facebook.com/info_and_permissions');
-      report.steps.metaInstagram = await stepMetaSite(cdp, 'Instagram', 'https://accountscenter.instagram.com/info_and_permissions');
+
+    if (!MODE_CLEAR_CLAUDE_ONLY) {
+      if (!ONLY_META) {
+        report.steps.chromePolicy = await stepChromePolicy(cdp);
+        report.steps.chromeLocation = await stepChromeLocationSettings(cdp);
+        report.steps.googleSearchRegion = await stepGoogleSearchRegion(cdp);
+        report.steps.googleActivity = await stepGoogleActivity(cdp);
+      }
+      if (!SKIP_META) {
+        report.steps.metaFacebook = await stepMetaSite(cdp, 'Facebook', 'https://accountscenter.facebook.com/info_and_permissions');
+        report.steps.metaInstagram = await stepMetaSite(cdp, 'Instagram', 'https://accountscenter.instagram.com/info_and_permissions');
+      }
     }
 
     // Automatically attempt to disable remote debugging if --apply succeeded with no pending manual login/auth gates
