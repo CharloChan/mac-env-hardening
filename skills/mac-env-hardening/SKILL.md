@@ -8,9 +8,12 @@ description: >-
   injection, three-lane Clash Verge Rev TUN mode (US residential PROXY + mandatory
   regular airport high-traffic offload group + 864+ strict China whitelist rules with
   anti-leak DoH DNS), automated Chrome/Google/Meta anti-GeoIP-poisoning (防送中),
-  and Santa + RouteGuard (线路保护) kill switch. Use when configuring a new Mac proxy environment, preventing residential IP GeoIP poisoning (防送中), scanning
-  installed apps/services/browser domains for Clash split-routing, wiping/uninstalling
-  local Claude traces, or auditing a Mac for IP/DNS/IPv6/WebRTC/location leaks.
+  and Santa + RouteGuard (线路保护) kill switch, plus lightweight iOS temporary Claude
+  App Store subscription configs (free sing-box MT / Stash / Shadowrocket) with ephemeral
+  LAN QR delivery. Use when configuring a new Mac proxy environment, preventing residential
+  IP GeoIP poisoning (防送中), scanning installed apps/services/browser domains for Clash
+  split-routing, wiping/uninstalling local Claude traces, auditing a Mac for
+  IP/DNS/IPv6/WebRTC/location leaks, or generating an iOS config to subscribe to Claude.
 ---
 
 # mac-env-hardening（macOS 防洩漏、三軌分流代理、防送中與 Claude 清理總控）
@@ -25,12 +28,14 @@ description: >-
 > - 全機體檢／驗收：[scripts/audit_env.sh](./scripts/audit_env.sh)
 > - 3 維度全量分流掃描（靜態／歷史／實況）：[scripts/scan_split_routing.py](./scripts/scan_split_routing.py)
 > - 節點解析與配置生成：[scripts/build_clash_profile.py](./scripts/build_clash_profile.py)
+> - iOS 臨時訂閱 Claude 配置生成與區網 QR 傳檔：[scripts/build_ios_claude_sub.py](./scripts/build_ios_claude_sub.py)
 > - 系統偽裝與 Chrome 策略封裝：[scripts/harden_system.sh](./scripts/harden_system.sh)
 > - 本地 Claude 6 層清空與卸載：[scripts/claude_clean.sh](./scripts/claude_clean.sh)
 > - 本機 Chrome/Google/Meta 防送中 CDP：[scripts/chrome_antipoison.mjs](./scripts/chrome_antipoison.mjs)
 > - 分階段依賴下載安裝：[scripts/download_deps.sh](./scripts/download_deps.sh)
 > - TUN + 三軌分流 + 864 條白名單模板：[resources/clash-tun-cn-whitelist.yaml](./resources/clash-tun-cn-whitelist.yaml)
 > - 詳細介面操作與獨立模式手冊：[references/stage-playbooks.md](./references/stage-playbooks.md)
+> - iOS 手機臨時訂閱 Claude 專項手冊：[references/ios-claude-subscription.md](./references/ios-claude-subscription.md)
 > - 異常排查與緊急恢復：[references/troubleshooting.md](./references/troubleshooting.md)
 
 ---
@@ -43,12 +48,14 @@ description: >-
   - 只檢查現況／唯讀體檢 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 C**
   - 只掃描本機軟體／服務／瀏覽器補分流建議 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 D**
   - 只跑 Chrome / Google / Meta 防家寬 IP 送中 → 讀 [stage-playbooks.md](./references/stage-playbooks.md) **模式 E**
-- **寬泛喚醒**（使用者僅說「`mac-env-hardening`」「打開這個 skill」「看看有哪些功能」等未指明任務）→ **先展示 5 選 1 選單**（若當前 AI 環境具備原生選擇題工具如 `ask_question` / `AskUserQuestion`，優先使用卡片並把第 1 項標為推薦；否則輸出編號清單）：
+  - iOS 手機臨時下載並訂閱 Claude ／ 生成手機專屬美區家寬訂閱檔 → 讀 [ios-claude-subscription.md](./references/ios-claude-subscription.md) **模式 F**
+- **寬泛喚醒**（使用者僅說「`mac-env-hardening`」「打開這個 skill」「看看有哪些功能」等未指明任務）→ **先展示 6 選 1 選單**（若當前 AI 環境具備原生選擇題工具如 `ask_question` / `AskUserQuestion`，優先使用卡片並把第 1 項標為推薦；否則輸出編號清單）：
   1. **全流程配置（模式 A · Stage 1 → 8）** *(推薦 — 新機開荒或舊機完整補漏加固)*
   2. **僅防家寬 IP 送中（模式 E）** *(Chrome 真封鎖定位 ＋ Google ＋ Meta 自動加固)*
   3. **僅 3 維度本機分流掃描（模式 D）** *(靜態軟體與服務 ＋ 歷史足跡與瀏覽器 ＋ 即時連線審計)*
   4. **僅清空／卸載本地 Claude（模式 B）** *(6 層憑證與裝置 ID 歸零，可選徹底卸載 App/CLI)*
   5. **僅全機唯讀體檢（模式 C）** *(零修改檢查 IP/DNS/IPv6/WebRTC/定位/衝突代理/Claude CLI 版本與高危額度監控/殘留)*
+  6. **iOS 手機臨時訂閱 Claude 專項配置與引導（模式 F）** *(免費 `sing-box MT` / Stash / Shadowrocket 單檔生成、Apple+Claude 全走同條美區家寬、區網 QR 傳檔與訂完卸載＋日後充卡續費指引)*
 
 ---
 
@@ -58,7 +65,7 @@ description: >-
 2. **每次回覆頂置「8 階段進度看板」＋ 禁止半途擅自收尾（最重要）**：
    - 模式 A 啟動後，**每次回覆最頂部必須先印出下方進度看板**，逐階標明狀態（`✅ 完成`、`⏭️ 已達標跳過`、`🔧 待修復`、`⏳ 進行中`、`⏸️ 等你確認`、`⬜ 待執行`、`🚫 使用者書面放棄`），並在結尾寫明「下一個動作／等待哪個確認」——**絕不讓使用者自己猜做到哪、有沒有結束！**
    - **唯一完工條件**：全部 8 階段皆為 `✅`／`⏭️`／`🚫`，且 **Stage 8 `audit_env.sh --strict --check-ip` 實測完成**。在完工前，只要非 `CHECKPOINT` 且無 `FAIL`／登入驗證阻擋，**必須同一輪連續推進至下一階段，嚴禁停下來問「要不要繼續？」或擅自只跑一半只讀檢查就結束！**
-3. **強制使用內建 7 支腳本且必須具體展示掃描明細**：
+3. **強制使用內建腳本且必須具體展示掃描明細**：
    - Stage 1 必跑 `scan_split_routing.py --scan-browser-history`（3 維度全量免 root 掃描＋嚴格隱私隔離），**禁止只寫「掃描了 N 款應用」敷衍帶過**，必須逐類列出具體建議清單；**且必須向使用者收集普通機場訂閱連結與省流分類**，以 `build_clash_profile.py --sub-url ... --extra-direct-file ...` 生成三軌配置（嚴拒 `GEOIP,CN,DIRECT`、嚴禁把 AI／Google 帳號分流進機場；僅使用者明確書面放棄普通機場才允許 `--allow-single-group`）。
    - Stage 2／5 系統與 Chrome 策略必跑 `harden_system.sh`；清 Claude 必跑 `claude_clean.sh`；禁裝含 `source-root` 的開發版 `线路保护.app`。
 4. **時區與出口 IP 必須一致（嚴禁誤導保留錯位時區）**：
@@ -174,4 +181,4 @@ description: >-
    ```zsh
    ./scripts/audit_env.sh --mode full --strict --expected-tz "<TARGET_TZ>" --check-ip
    ```
-2. 輸出完整驗收摘要與交付備忘（外測 4 連結、離線恢復指令 `emergency_recover.command`、Claude 防封紅線：CLI `≥ 2.1.354`、停用 `CodexBar/OpenUsage/Orca` 等 OAuth 輪詢、禁 `claude --resume` 跨號、關 iCloud 私密中轉，詳見 [stage-playbooks.md](./references/stage-playbooks.md) 與 [troubleshooting.md](./references/troubleshooting.md)）。
+2. 輸出完整驗收摘要與交付備忘（外測 4 連結、離線恢復指令 `emergency_recover.command`、Claude 防封紅線：CLI `≥ 2.1.354`、停用 `CodexBar/OpenUsage/Orca` 等 OAuth 輪詢、禁 `claude --resume` 跨號、關 iCloud 私密中轉，詳見 [stage-playbooks.md](./references/stage-playbooks.md) 與 [troubleshooting.md](./references/troubleshooting.md)），並主動詢問是否順手沿用剛才的前置／落地美區家寬節點執行 **模式 F（`build_ios_claude_sub.py`）**，替 iPhone 產出一份臨時訂閱 Claude 專用的 `sing-box MT` / Stash / Shadowrocket 配置。

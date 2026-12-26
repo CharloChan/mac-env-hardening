@@ -1,8 +1,8 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固與底層線路熔斷保護的 **標準 AI Agent Skill（v2.4）**。
+一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固、底層線路熔斷保護與 **iOS 臨時訂閱 Claude 專項護航** 的 **標準 AI Agent Skill（v2.5）**。
 
-遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 5 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
+遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 6 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
 ---
 
@@ -36,6 +36,11 @@
 5. **底層熔斷保護與全機嚴格驗收（Stage 4/6/7/8）**
    - 分階段自動下載安裝 Clash Verge Rev、Google Chrome、Santa 與獨立可攜版 [RouteGuard（线路保护）](https://github.com/CharloChan/RouteGuard)
    - `audit_env.sh --strict` 全機 45+ 項唯讀體檢（含衝突代理檢查、Clash `verge.yaml`/`clash-verge.yaml` 安全不變量與 iCloud 私密中轉封堵、Tailscale DNS 衝突偵測、Santa 與 RouteGuard `GUARDED` 狀態、**Claude Code CLI `< 2.1.354` 死鎖版本預警、高危第三方額度監控軟體（`CodexBar` / `OpenUsage` / `Orca` / `Magpie` 等）與 `.oauth_refresh.lock` 掃描**、出口 IP 與時區一致性）
+6. **iOS 手機臨時訂閱 Claude 專項配置與護航（模式 F · `build_ios_claude_sub.py`）**
+   - 專攻「iPhone 10 分鐘下載並透過美區 App Store 完成 Claude IAP 訂閱 → 訂完立即卸載 → 日後充美區禮品卡自動續費」場景
+   - **預設首推免費開源 `sing-box MT`**（嚴格遵循 1.12–1.14+ 語法，單檔 JSON 預接 `"detour"` 雙跳零手動綁鏈），同時支援已有付費軟體的 **`Stash`**（單檔 YAML）與 **`Shadowrocket` 小火箭**（防漏 `.conf` 含 `close-if-proxy-chain-missing = true` ＋ 雙跳節點快速匯入）
+   - **Apple App Store / iTunes / IAP ＋ Claude 100% 強制走與 Mac 相同的美區家寬**（絕不放 `apple.com DIRECT`），零 20MB Geo 檔避開 iOS 50MB 記憶體牆，硬封鎖 IPv6、`mask.icloud.com` 與外網 UDP/QUIC
+   - 本機離線生成，支援 **AirDrop 直傳** 與 **零依賴終端 QR Code 本機區網一次性傳檔（`--serve-qr`，下載完成自動關服銷毀，絕不經公網轉換站）**
 
 ---
 
@@ -66,7 +71,7 @@ rm -rf /tmp/mac-env-hardening-repo
 
 - **直接啟動全流程（模式 A · 新機開荒或舊機補漏通用）**：
   > 「使用 `mac-env-hardening` 執行流程」
-- **想看功能選單（自動彈出 5 選 1 選單）**：
+- **想看功能選單（自動彈出 6 選 1 選單）**：
   > 「打開 `mac-env-hardening`」
 - **僅清理／卸載本地 Claude 痕跡（模式 B）**：
   > 「使用 `mac-env-hardening` 幫我掃描並清理／卸載本機 Claude 帳號與裝置殘留。」
@@ -76,6 +81,8 @@ rm -rf /tmp/mac-env-hardening-repo
   > 「使用 `mac-env-hardening` 掃描我這台電腦的軟體、常駐服務、開發鏡像與瀏覽器紀錄，給我一份 Clash 分流建議。」
 - **僅執行防家寬 IP 送中（模式 E）**：
   > 「使用 `mac-env-hardening` 幫我只跑 Chrome / Google / Meta 防家寬 IP 送中自動加固。」
+- **iOS 手機臨時訂閱 Claude 專項配置與引導（模式 F）**：
+  > 「使用 `mac-env-hardening` 幫我做一份 iPhone 臨時訂閱 Claude 的專用配置（sing-box MT / Stash / 小火箭）並引導我完成訂閱。」
 
 ---
 
@@ -83,20 +90,22 @@ rm -rf /tmp/mac-env-hardening-repo
 
 ```text
 skills/mac-env-hardening/
-├── SKILL.md                                 # 精簡總控（~171 行）：意圖路由、5 選 1 選單、6 條紅線、8 階段進度看板與 3 斷點連續推進
+├── SKILL.md                                 # 精簡總控：意圖路由、6 選 1 選單、6 條紅線、8 階段進度看板與 3 斷點連續推進
 ├── scripts/
-│   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本（40+ 項檢查）
+│   ├── audit_env.sh                         # 全機基線與 --strict 驗收腳本（45+ 項檢查）
 │   ├── scan_split_routing.py                # 3 維度全量分流掃描（靜態軟體/服務 ＋ 歷史足跡/瀏覽器/舊代理 ＋ 即時連線審計）
-│   ├── build_clash_profile.py               # 雙跳節點解析、自訂直連安全注入、RouteGuard 校驗與配置生成
-│   ├── harden_system.sh                     # Stage 2 系統偽裝／IPv6 ＋ Stage 5 Chrome 策略冪等封裝（含 --dry-run）
-│   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/2026 Meta 防送中 CDP 腳本
+│   ├── build_clash_profile.py               # 雙跳節點解析、三軌分流、自訂直連注入、RouteGuard/Mihomo 校驗與配置生成
+│   ├── build_ios_claude_sub.py              # iOS 臨時訂閱 Claude 專用配置生成（sing-box MT / Stash / 小火箭）＋ 區網一次性 QR 傳檔
+│   ├── harden_system.sh                     # Stage 2 系統偽裝／IPv6 ＋ Claude 風控加固 ＋ Stage 5 Chrome 策略冪等封裝
+│   ├── chrome_antipoison.mjs                # 零依賴 Node.js v22+ 本機 Chrome/Google/2026 Meta 防送中與 Claude 站點清理 CDP 腳本
 │   ├── claude_clean.sh                      # 6 層本地 Claude 殘留掃描、安全清空與 --uninstall-apps 卸載
 │   └── download_deps.sh                     # 分階段依賴下載安裝器（含 GitHub 鏡像與 codesign 校驗）
 ├── resources/
-│   └── clash-tun-cn-whitelist.yaml          # 去敏單組 TUN + 四層防漏 DoH + 864 條嚴格國內白名單模板
+│   └── clash-tun-cn-whitelist.yaml          # 去敏單組 TUN + 四層防漏 DoH + Tailscale 直連 + 864 條嚴格國內白名單模板
 └── references/
     ├── stage-playbooks.md                   # 按需載入之詳細 GUI 步驟、Tier 1/2/3 矩陣與獨立模式 B/C/D/E 手冊
-    └── troubleshooting.md                   # 衝突代理、Tailscale DNS、防送中拉回、CDP 排查與緊急斷網恢復
+    ├── ios-claude-subscription.md           # 模式 F：iOS 臨時訂閱 Claude 全程護航、三軟體匯入、訂完卸載與日後充卡續費指引
+    └── troubleshooting.md                   # 衝突代理、Tailscale DNS、Docker 防二次套娃、防送中拉回、CDP 排查與緊急斷網恢復
 ```
 
 ---
