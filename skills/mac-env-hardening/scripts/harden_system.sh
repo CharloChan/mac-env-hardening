@@ -115,7 +115,7 @@ s.close()
 print(json.loads(data).get("phase", ""))
 PY
 )"
-  [[ "$phase" == "GUARDED" ]]
+  [[ "$phase" == "GUARDED" || "$phase" == *"LOCKED"* || "$phase" == "ACTIVATING" || "$phase" == "RECHECKING" ]]
 }
 
 apply_system_hardening() {
