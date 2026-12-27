@@ -1,22 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only 3-dimension split-routing scanner for mac-env-hardening:
-  1. Static configs: /Applications, LaunchAgents/Daemons, CloudStorage, Cloud CLIs, Docker/dev mirrors
-  2. Historical footprints: ~/Library/HTTPStorages Bundle IDs, installed network CLIs, legacy proxy DIRECT rules, optional browser History/Bookmarks
-  3. Live network telemetry: active outbound processes (lsof) + Clash Mihomo UNIX socket (/connections)
-
-Safety & Privacy invariants:
-- Strictly read-only (unless --export-rules writes a plain rule list to the requested path).
-- NEVER prints API keys, tokens, passwords, cookies, subscription URLs, or proxy credentials.
-- Browser history & Clash live connections ONLY aggregate registrable domains (eTLD+1), process names,
-  and counts/bytes — NEVER reads or outputs URL paths, query strings, or page titles.
-- Zero sudo required; gracefully handles missing tools, inactive Clash, or macOS TCC PermissionError.
-
-Usage:
-  scan_split_routing.py [--scan-browser-history] [--days 60] [--json]
-  scan_split_routing.py [--scan-browser-history] --export-rules /tmp/extra-direct.txt [--include recommended,browser_cn,live_leaks|id1,id2,...]
+"""Local split-routing inventory. Only explicitly selected sources are inspected.
+Browser scanning processes full URLs locally. Public reports contain counts by default.
 """
-
-import argparse
 import http.client
 import ipaddress
 import json
@@ -33,6 +18,10 @@ import urllib.parse
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import safety
+
 
 # Built-in apps ALREADY covered by resources/clash-tun-cn-whitelist.yaml
 BUILTIN_DIRECT_APPS = [
@@ -747,7 +736,7 @@ def is_domain_covered(domain: str, direct_domains: set, direct_suffixes: set) ->
     return False
 
 
-def discover_browser_sources(override_history_paths=None):
+def discover_browser_sources(override_history_paths=None, history=True, bookmarks=False):
     """Return list of (browser_name, kind ['chromium_history'|'chromium_bookmarks'|'safari_history'], Path)."""
     if override_history_paths:
         out = []
@@ -781,16 +770,16 @@ def discover_browser_sources(override_history_paths=None):
                 hist = prof / "History"
                 bm = prof / "Bookmarks"
                 try:
-                    if hist.is_file():
+                    if history and hist.is_file():
                         sources.append((f"{bname} ({prof.name})", "chromium_history", hist))
-                    if bm.is_file():
+                    if bookmarks and bm.is_file():
                         sources.append((f"{bname} ({prof.name})", "chromium_bookmarks", bm))
                 except PermissionError:
                     sources.append((f"{bname} ({prof.name})", "tcc_blocked_dir", prof))
 
     safari_hist = home / "Library/Safari/History.db"
     try:
-        if safari_hist.is_file():
+        if history and safari_hist.is_file():
             sources.append(("Safari", "safari_history", safari_hist))
     except PermissionError:
         sources.append(("Safari", "tcc_blocked_dir", safari_hist))
@@ -798,10 +787,13 @@ def discover_browser_sources(override_history_paths=None):
     return sources
 
 
-def scan_browser_history(days: int = 60, template_path=None, override_history_paths=None):
+def scan_browser_history(days: int = 60, template_path=None, override_history_paths=None, history=True, bookmarks=False):
     """Privacy-safe local browser history & bookmarks domain aggregator (eTLD+1 + counts only)."""
     direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
-    sources = discover_browser_sources(override_history_paths)
+    sources = discover_browser_sources(override_history_paths, history, bookmarks)
+    if not 1 <= days <= 3650:
+        raise safety.Refusal("INVALID_TIME_RANGE", 2)
+    failures = 0
 
     domain_visits = defaultdict(int)
     domain_bookmarks = defaultdict(int)
@@ -817,10 +809,14 @@ def scan_browser_history(days: int = 60, template_path=None, override_history_pa
     with tempfile.TemporaryDirectory(prefix="mac-hardening-hist-") as tmpdir:
         os.chmod(tmpdir, 0o700)
         for idx, (label, kind, path) in enumerate(sources):
+            if kind == "chromium_bookmarks" and not bookmarks or kind.endswith("_history") and not history:
+                continue
             if kind == "tcc_blocked_dir":
-                tcc_blocked.append({"browser": label, "path": str(path)})
+                tcc_blocked.append({"browser": label})
                 continue
             try:
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError("source unavailable")
                 if kind == "chromium_bookmarks":
                     data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
                     def walk_bm(node):
@@ -841,25 +837,26 @@ def scan_browser_history(days: int = 60, template_path=None, override_history_pa
                     # Also copy WAL/SHM if present so recent writes are visible
                     for ext in ("-wal", "-shm"):
                         side = Path(str(path) + ext)
-                        if side.is_file():
+                        if side.is_file() and not side.is_symlink():
                             try:
                                 shutil.copy2(side, Path(str(tmp_db) + ext))
-                            except Exception:
-                                pass
+                            except OSError:
+                                failures += 1
                     conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
                     try:
                         cur = conn.cursor()
                         if kind == "chromium_history":
                             rows = cur.execute(
-                                "SELECT url, visit_count FROM urls WHERE last_visit_time >= ? AND visit_count > 0",
-                                (chrome_cutoff_us,),
+                                "SELECT u.url, COUNT(*) FROM visits v JOIN urls u ON v.url=u.id "
+                                "WHERE v.visit_time>=? AND v.visit_time<? GROUP BY u.id, u.url",
+                                (chrome_cutoff_us, int((now_unix + 11644473600)*1e6)),
                             ).fetchall()
                         else:
                             rows = cur.execute(
                                 "SELECT hi.url, COUNT(hv.id) FROM history_items hi "
                                 "JOIN history_visits hv ON hi.id = hv.history_item "
-                                "WHERE hv.visit_time >= ? GROUP BY hi.id",
-                                (safari_cutoff_sec,),
+                                "WHERE hv.visit_time >= ? AND hv.visit_time < ? GROUP BY hi.id",
+                                (safari_cutoff_sec, now_unix-978307200),
                             ).fetchall()
                         for url, cnt in rows:
                             host = urllib.parse.urlparse(url or "").hostname
@@ -870,9 +867,9 @@ def scan_browser_history(days: int = 60, template_path=None, override_history_pa
                         conn.close()
                     scanned_sources.append(f"{label} [History]")
             except PermissionError:
-                tcc_blocked.append({"browser": label, "path": str(path)})
+                tcc_blocked.append({"browser": label})
             except Exception:
-                # Ignore malformed/locked non-permission read failures cleanly
+                failures += 1
                 continue
 
     all_doms = set(domain_visits.keys()) | set(domain_bookmarks.keys())
@@ -919,6 +916,7 @@ def scan_browser_history(days: int = 60, template_path=None, override_history_pa
     return {
         "enabled": True,
         "daysWindow": days,
+        "incompleteSources": failures + len(tcc_blocked),
         "scannedSources": scanned_sources,
         "tccBlocked": tcc_blocked,
         "alreadyCoveredByTemplateCount": already_covered_count,
@@ -1179,7 +1177,7 @@ def detect_network_clis(existing_template_rules: set, bin_dirs=None):
 
 def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
     """Historical footprint #3: extract custom DIRECT rules from existing Clash/FlClash/ClashX configs
-    (ONLY parses rules: ending in DIRECT; NEVER reads proxies:, passwords, or subscription URLs)."""
+    Reads selected local profiles in memory and extracts candidate rules."""
     direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
     existing_exact = set()
     if template_path and Path(template_path).is_file():
@@ -1276,7 +1274,7 @@ def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
 def detect_active_outbound_processes():
     """Live telemetry #1: fast 0.1s snapshot of currently active outbound processes via lsof (zero sudo)."""
     try:
-        r = subprocess.run(["lsof", "-i", "-n", "-P"], capture_output=True, text=True, timeout=6)
+        r = subprocess.run(["/usr/sbin/lsof", "-i", "-n", "-P"], capture_output=True, text=True, timeout=6)
         if r.returncode not in (0, 1) or not r.stdout:
             return {"available": False, "processes": []}
     except Exception:
@@ -1508,7 +1506,8 @@ def scan_environment(
     bin_dirs=None,
     legacy_configs=None,
     mihomo_sock=None,
-    skip_live_net=False,
+    skip_live_net=True,
+    sources=(),
 ):
     installed = discover_installed_apps(apps_dirs)
     installed_lower = {k.lower(): (k, v) for k, v in installed.items()}
@@ -1561,14 +1560,14 @@ def scan_environment(
 
     # Detect developer CN mirrors & local background/cloud services
     dev_mirrors = []
-    for m in detect_dev_mirrors():
+    for m in (detect_dev_mirrors() if "dev" in sources else []):
         m["alreadyInTemplate"] = m["rule"] in existing_template_rules
         dev_mirrors.append(m)
 
-    local_services = detect_local_services(existing_template_rules)
-    http_storages = detect_http_storages(existing_template_rules, matched_app_keys, http_storage_dir=http_storage_dir)
-    network_clis = detect_network_clis(existing_template_rules, bin_dirs=bin_dirs)
-    legacy_proxy = detect_legacy_proxy_direct_rules(template_path=template_path, override_configs=legacy_configs)
+    local_services = detect_local_services(existing_template_rules) if "services" in sources else []
+    http_storages = detect_http_storages(existing_template_rules, matched_app_keys, http_storage_dir=http_storage_dir) if "storage" in sources else {}
+    network_clis = detect_network_clis(existing_template_rules, bin_dirs=bin_dirs) if "clis" in sources else []
+    legacy_proxy = detect_legacy_proxy_direct_rules(template_path=template_path, override_configs=legacy_configs) if "legacy" in sources else {}
     active_outbound = {"available": False, "processes": []} if skip_live_net else detect_active_outbound_processes()
     clash_live = {"available": False, "reason": "skipped"} if skip_live_net else detect_clash_live_connections(template_path=template_path, sock_override=mihomo_sock)
 
@@ -1578,36 +1577,13 @@ def scan_environment(
     if not has_remote:
         suggested_flags.append("若無使用 UU / ToDesk / 向日葵，可加 --no-remote-direct")
 
-    # 3.4 Running Docker proxy containers (anti-double-tunneling / 防二次套娃)
-    docker_bin = shutil.which("docker")
-    if docker_bin:
-        try:
-            d_out = subprocess.run(
-                [docker_bin, "ps", "--format", "{{.Names}}\t{{.Image}}"],
-                capture_output=True, text=True, timeout=3,
-            ).stdout
-            proxy_ctns = []
-            for ln in d_out.splitlines():
-                parts = ln.split("\t", 1)
-                if len(parts) == 2 and re.search(r"(mihomo|clash|sing-box|xray|v2ray|hysteria|tuic)", ln, re.I):
-                    proxy_ctns.append(f"{parts[0]} ({parts[1]})")
-            if proxy_ctns:
-                local_services.append({
-                    "id": "docker_proxy_containers",
-                    "source": "Docker",
-                    "label": f"容器內獨立代理 ({', '.join(proxy_ctns[:4])})",
-                    "advice": "偵測到 Docker 內運行獨立代理核心！容器走 REALITY（偽裝 SNI）或 Hysteria2（UDP）出站時，宿主機只看得到純 IP，光靠域名規則無法防二次套娃；請對該容器連出的海外節點入口 IP 補上 AND,((PROCESS-NAME,com.docker.backend),(IP-CIDR,<入口IP>/32,no-resolve)),DIRECT。",
-                    "newRules": [],
-                })
-        except Exception:
-            pass
-
     browser_report = None
-    if include_browser_history:
+    if include_browser_history or "bookmarks" in sources:
         browser_report = scan_browser_history(
             days=history_days,
             template_path=template_path,
             override_history_paths=override_history_paths,
+            history=include_browser_history, bookmarks="bookmarks" in sources,
         )
 
     airport_offload = compute_airport_offload_recommendations(installed, network_clis, browser_report, clash_live)
@@ -1698,178 +1674,21 @@ def collect_export_rules(report, include_spec: str):
     return rules
 
 
-def print_human_report(report):
-    print("================================================================")
-    print(f" 本機軟體與服務分流掃描建議（共掃描 {report['totalAppsScanned']} 款已安裝應用）")
-    print("================================================================")
-
-    print("\n[1] ✅ 模板已內建直連（無需額外新增）")
-    if report["builtinDirectCovered"]:
-        for item in report["builtinDirectCovered"]:
-            print(f"  - {item['label']}")
-    else:
-        print("  （未偵測到內建清單中的國內桌面 App）")
-
-    print("\n[2] 💡 強烈建議新增至 DIRECT 直連白名單（本機有裝、模板未內建）")
-    if report["recommendedDirect"]:
-        for item in report["recommendedDirect"]:
-            print(f"  - [{item['id']}] {item['label']}（{item['category']}）")
-            print(f"      原因: {item['reason']}")
-            for r in item.get("newRules", []):
-                print(f"      規則: {r}")
-    else:
-        print("  （無額外必補國內桌面 App，標準白名單已足夠）")
-
-    new_mirrors = [m for m in report["devMirrors"] if not m.get("alreadyInTemplate")]
-    if new_mirrors:
-        print("\n[2.5] 💡 偵測到開發工具使用國內鏡像源（建議補進 DIRECT）")
-        for m in new_mirrors:
-            print(f"  - [{m['id']}] {m['label']} ({m['domain']}) ← {m['source']}")
-            print(f"      規則: {m['rule']}")
-
-    print("\n[3] ⚖️ 視需求確認是否直連（大流量／帳號地區權衡）")
-    if report["optionalAsk"]:
-        for item in report["optionalAsk"]:
-            print(f"  - [{item['id']}] {item['label']}：{item['reason']}")
-    else:
-        print("  （無）")
-
-    print("\n[4] 🛡️ 必須維持走 PROXY（美區家寬，嚴禁加入直連）")
-    if report["mustProxy"]:
-        for item in report["mustProxy"]:
-            rg = " → Stage 7 建議勾選進 RouteGuard 保護" if item.get("routeguard_candidate") else ""
-            print(f"  - {item['label']}{rg}")
-    else:
-        print("  （尚未安裝常見海外／AI 桌面客戶端）")
-
-    print("\n[5] 🔗 VPN / 容器與本機常駐服務／雲端同步／雲端 CLI 偵測")
-    if report["vpnCoexist"]:
-        for item in report["vpnCoexist"]:
-            print(f"  - {item['label']}：{item['advice']}")
-    if report.get("localServices"):
-        for svc in report["localServices"]:
-            extra = f" → 建議補規則: {', '.join(svc['newRules'])}" if svc.get("newRules") else ""
-            print(f"  - [{svc['source']}] {svc['label']}：{svc['advice']}{extra}")
-    if not report["vpnCoexist"] and not report.get("localServices"):
-        print("  （未偵測到需特別處理的第三方 VPN、背景服務、雲端掛載或雲端 CLI）")
-
-    if report["suggestedBuilderFlags"]:
-        print("\n[6] ⚙️ build_clash_profile.py 參數建議")
-        for f in report["suggestedBuilderFlags"]:
-            print(f"  - {f}")
-
-    if report["unclassifiedThirdParty"]:
-        print(f"\n[7] 🔍 其他第三方軟體（共 {len(report['unclassifiedThirdParty'])} 款，供 AI 協助判別有無小眾國內軟體需直連）")
-        names = [u["name"].removesuffix(".app") for u in report["unclassifiedThirdParty"]]
-        print("  " + ", ".join(names))
-
-    # Historical footprints section: HTTPStorages + Network CLIs + Legacy Proxy DIRECT rules
-    hs = report.get("historicalHttpStorages") or {}
-    clis = report.get("installedNetworkClis") or []
-    leg = report.get("legacyProxyDirect") or {}
-    print("\n[8] 🕰️ 歷史使用足跡（HTTPStorages 連網套件 / 網路型 CLI / 舊代理自訂直連）")
-    if hs.get("cnBundles"):
-        print("  • 曾連網的國內軟體／背景助手（HTTPStorages，不讀 Cookie）：")
-        for b in hs["cnBundles"]:
-            extra = f" → 建議補規則: {', '.join(b['newRules'])}" if b.get("newRules") else ""
-            print(f"    - {b['bundleId']}（{b['vendor']}）{extra}")
-    if clis:
-        print("  • 已安裝的網路型 CLI 工具：")
-        for c in clis:
-            extra = f" → 建議補規則: {', '.join(c['newRules'])}" if c.get("newRules") else ""
-            print(f"    - {c['binary']}（{c['label']}）：{c['advice']}{extra}")
-    if leg.get("customDirectCandidates"):
-        print(f"  • 既有舊代理配置（{', '.join(leg['scannedSources'])}）偵測到 {leg['totalCustomDirectFound']} 條額外自訂 DIRECT 規則（已過濾模板重複、海外網域與 {leg['skippedSingleIpCount']} 條私人 IP；加 --include legacy_direct 可一併匯出）：")
-        for item in leg["customDirectCandidates"][:15]:
-            print(f"    - [{item['source']}] {item['rule']}")
-    elif not hs.get("cnBundles") and not clis:
-        print("  （未偵測到額外歷史連網足跡）")
-
-    # Live network telemetry section: lsof + Clash Mihomo UNIX socket
-    ao = report.get("activeOutboundProcesses") or {}
-    cl = report.get("clashLiveAudit") or {}
-    print("\n[9] 📡 即時網路實況（活躍外連進程 ＋ Clash Mihomo 本機連線審計）")
-    if ao.get("available") and ao.get("processes"):
-        summary = ", ".join(f"{p['process']}({p['outboundSockets']})" for p in ao["processes"][:12])
-        print(f"  • 此刻活躍外連進程 (lsof): {summary}")
-    if cl.get("available"):
-        print(f"  • Clash Mihomo UNIX Socket 實況（活躍連線 {cl['totalActiveConnections']} 條）：")
-        if cl.get("overseasHittingDirect"):
-            print("    🚨 [告警] 偵測到海外／AI 網域意外命中 DIRECT（請立即檢查規則！）：")
-            for o in cl["overseasHittingDirect"]:
-                print(f"       - {o['domain']} (規則: {o['rule']}, 進程: {', '.join(o['processes'])})")
-        if cl.get("cnTrafficHittingProxy"):
-            print("    💡 偵測到國內網域正誤走 PROXY（建議補進 DIRECT 省家寬防送中）：")
-            for x in cl["cnTrafficHittingProxy"]:
-                print(f"       - [{x['id']}] {x['domain']} ({x['count']} 連線 / {x['bytes']} B, 進程: {', '.join(x['processes'])}) → {x['suggestedRule']}")
-        else:
-            print("    ✅ 目前活躍連線未見國內 .cn / 已知國內服務誤走 PROXY")
-        if cl.get("topMatchProxyDomains"):
-            top_s = ", ".join(f"{t['domain']}({t['count']})" for t in cl["topMatchProxyDomains"][:8])
-            print(f"    • 命中 MATCH 走代理的前幾大其他網域（供檢視）: {top_s}")
-    else:
-        print(f"  • Clash 即時連線審計: 略過（{cl.get('reason', '尚未啟動 Clash')}）")
-
-    bh = report.get("browserHistory")
-    if bh:
-        print(f"\n[10] 🌐 瀏覽器高頻常用站點分流掃描（近 {bh['daysWindow']} 天 · 僅統計一級網域與次數，不讀路徑／標題）")
-        if bh["scannedSources"]:
-            print(f"  已掃描來源: {', '.join(bh['scannedSources'])}（已有 {bh['alreadyCoveredByTemplateCount']} 個高頻國內網域在模板白名單內）")
-        if bh["tccBlocked"]:
-            blocked_names = ", ".join(sorted({b["browser"] for b in bh["tccBlocked"]}))
-            print(f"  [WARN] 受 macOS 隱私授權 (TCC) 限制無法讀取: {blocked_names}")
-            print("         （如需掃描，請在「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權目前終端後重跑）")
-        if bh["recommendedCnDomains"]:
-            print("  💡 建議補進 DIRECT 的高頻國內網域（.cn 或常見國內服務，模板尚未收錄）：")
-            for item in bh["recommendedCnDomains"]:
-                print(f"    - [{item['id']}] {item['domain']} — {item['label']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
-        elif bh["scannedSources"]:
-            print("  （未發現漏網的高頻國內 .cn / 常見國內服務網域，標準 864 條白名單已完整涵蓋）")
-        if bh["unclassifiedFrequentDomains"]:
-            print("  🔍 其他高頻未分類網域（僅供人工／AI 確認，切勿將海外站點加入 DIRECT）：")
-            for item in bh["unclassifiedFrequentDomains"]:
-                print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
-
-    print("\n[11] ✈️ 必配「普通機場高流量分流軌」建議（標準三軌必傳 --sub-url）")
-    print("  （核心 AI 如 Claude/ChatGPT/Codex/Cursor 與 Google 帳號一律硬鎖定在美區家寬 PROXY，絕不分流至機場）")
-    rec_cats = []
-    for item in report.get("airportOffloadRecommendations", []):
-        sig = f" [本機偵測: {', '.join(item['detectedSignals'])}]" if item["detectedSignals"] else ""
-        mark = "⭐ 推薦開啟" if item["recommended"] else "○ 預設開啟"
-        print(f"  - [{item['category']}] {mark} — {item['label']}{sig}")
-        print(f"      說明: {item['note']}")
-        if item["recommended"]:
-            rec_cats.append(item["category"])
-    print(f"  預設全開 --sub-categories: dev_downloads,gaming,media,social_media（本機強訊號: {','.join(rec_cats) or 'dev_downloads'}）")
-
-    print("\n================================================================")
-    has_svc_rec = any(bool(s.get("newRules")) for s in report.get("localServices", []))
-    has_hs_rec = any(bool(b.get("newRules")) for b in hs.get("cnBundles", []))
-    has_cli_rec = any(bool(c.get("newRules")) for c in clis)
-    has_live_rec = bool(cl.get("cnTrafficHittingProxy"))
-    has_bh_rec = bool(bh and bh.get("recommendedCnDomains"))
-    if report["recommendedDirect"] or new_mirrors or has_svc_rec or has_hs_rec or has_cli_rec or has_live_rec or has_bh_rec:
-        inc = "recommended,browser_cn" if has_bh_rec else "recommended"
-        bh_flag = " --scan-browser-history" if bh else ""
-        print(" 匯出建議直連規則範例：")
-        print(f"   python3 ./scripts/scan_split_routing.py{bh_flag} --export-rules /tmp/extra-direct.txt --include {inc}")
-        print("   python3 ./scripts/build_clash_profile.py --front ... --landing ... --sub-url <普通機場訂閱> --extra-direct-file /tmp/extra-direct.txt -o ~/Downloads/us-tun-profile.yaml")
-    else:
-        print(" 本機無額外必補直連規則，可直接帶 --sub-url <普通機場訂閱> 生成標準三軌配置。")
-    print("================================================================")
-
-
 def main() -> int:
     default_tmpl = Path(__file__).resolve().parent.parent / "resources" / "clash-tun-cn-whitelist.yaml"
-    parser = argparse.ArgumentParser(description="3-dimension macOS split-routing scanner (static configs + historical footprints + live network telemetry).")
-    parser.add_argument("--json", action="store_true", help="Output structured JSON report")
+    parser = safety.Parser(description="3-dimension macOS split-routing scanner (static configs + historical footprints + live network telemetry).")
+    parser.add_argument("--json", action="store_true", help="Compatibility flag. JSON is the default.")
+    parser.add_argument("--source", choices=["dev","services","storage","clis","legacy","live","bookmarks"],
+                        action="append", default=[], help="Opt in to one additional local source (repeatable)")
+    parser.add_argument("--details", action="store_true", help="Include app category identifiers and domain suggestions")
+
     parser.add_argument("--apps-dir", action="append", help="Override Applications directory to scan (repeatable, for testing)")
     parser.add_argument("--http-storage-dir", help="Override ~/Library/HTTPStorages dir (for testing)")
     parser.add_argument("--bin-dir", action="append", help="Override CLI bin directories (repeatable, for testing)")
     parser.add_argument("--legacy-config", action="append", help="Override legacy proxy config path(s) to inspect for DIRECT rules (for testing)")
     parser.add_argument("--mihomo-sock", help="Override Clash Mihomo UNIX socket path (for testing)")
     parser.add_argument("--skip-live-net", action="store_true", help="Skip lsof and Clash live socket checks")
-    parser.add_argument("--scan-browser-history", action="store_true", help="Also scan Chrome/Arc/Brave/Edge/Safari History & Bookmarks (eTLD+1 domains & counts only; NEVER reads paths/titles)")
+    parser.add_argument("--scan-browser-history", action="store_true", help="Opt in to local history processing. Copies databases temporarily and reads full URL strings.")
     parser.add_argument("--days", type=int, default=60, help="Lookback window in days for browser history scan (default: 60)")
     parser.add_argument("--history-file", action="append", help="Override browser History/Bookmarks file path (repeatable, for testing)")
     parser.add_argument("--template", type=Path, default=default_tmpl, help="Clash template YAML to check already-covered rules")
@@ -1877,6 +1696,10 @@ def main() -> int:
     parser.add_argument("--include", default="recommended", help="Which rule sets/IDs to export: 'recommended' (incl. apps/mirrors/services/live_leaks), 'browser_cn', 'legacy_direct', 'all', or comma-separated IDs/domains")
     args = parser.parse_args()
 
+    if args.history_file and not (args.scan_browser_history or "bookmarks" in args.source):
+        raise safety.Refusal("HISTORY_SCOPE_REQUIRED",2)
+    if args.legacy_config and "legacy" not in args.source:
+        raise safety.Refusal("LEGACY_SCOPE_REQUIRED",2)
     report = scan_environment(
         apps_dirs=args.apps_dir,
         template_path=args.template,
@@ -1887,28 +1710,42 @@ def main() -> int:
         bin_dirs=args.bin_dir,
         legacy_configs=args.legacy_config,
         mihomo_sock=args.mihomo_sock,
-        skip_live_net=args.skip_live_net,
+        skip_live_net=args.skip_live_net or "live" not in args.source,
+        sources=args.source,
     )
 
+    h = report["browserHistory"]
+    rules = collect_export_rules(report, args.include)
+    incomplete = bool(h and (h["incompleteSources"] or not h["scannedSources"]))
+    live = report["clashLiveAudit"]
+    if "live" in args.source and (not live["available"] or not report["activeOutboundProcesses"]["available"]):
+        incomplete = True
+    message = {
+        "status": "UNKNOWN" if incomplete else "INVENTORY_ONLY",
+        "apps": report["totalAppsScanned"], "sources": sorted(set(args.source)),
+        "history": bool(args.scan_browser_history), "processedBrowserSources": len(h["scannedSources"]) if h else 0,
+        "unavailableBrowserSources": h["incompleteSources"] if h else 0, "candidateCount": len(rules),
+        "categories": [r["category"] for r in report["airportOffloadRecommendations"] if r["recommended"]],
+        "activeProcesses": len(report["activeOutboundProcesses"]["processes"]),
+        "unclassified": len(report["unclassifiedThirdParty"]),
+    }
+    if args.details:
+        for group in ("recommendedDirect", "optionalAsk", "mustProxy", "vpnCoexist", "localServices"):
+            message[group] = [r["id"] for r in report[group]]
+        if h:
+            message["domains"] = [{"domain": r["domain"], "visits": r["visits"]} for r in
+                                  h["recommendedCnDomains"] + h["unclassifiedFrequentDomains"]]
     if args.export_rules:
-        rules = collect_export_rules(report, args.include)
-        out = args.export_rules.expanduser().resolve()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("\n".join(rules) + ("\n" if rules else ""), encoding="utf-8")
-        if args.json:
-            print(json.dumps({"exportedCount": len(rules), "outputPath": str(out), "rules": rules}, ensure_ascii=False, indent=2))
-        else:
-            print(f"[OK] 已匯出 {len(rules)} 條自訂 DIRECT 規則至 {out}")
-            for r in rules:
-                print(f"  + {r}")
-        return 0
-
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print_human_report(report)
-    return 0
+        if incomplete:
+            raise safety.Refusal("INCOMPLETE_CANDIDATES")
+        if any(len(r.splitlines()) != 1 for r in rules):
+            raise safety.Refusal("INVALID_CANDIDATE")
+        data = "".join(r + "\n" for r in rules)
+        safety.atomic_write(args.export_rules, data)
+        message["snapshotSha256"] = safety.digest(data.encode("utf-8"))
+    safety.emit(message)
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(safety.cli(main))

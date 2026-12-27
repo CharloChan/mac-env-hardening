@@ -4,17 +4,18 @@ and generate a sanitized single-group TUN + anti-leak DNS + CN whitelist Clash p
 
 Zero external dependencies: runs on stock macOS /usr/bin/python3.
 """
-import argparse
 import base64
 import json
-import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import urllib.parse
 from pathlib import Path
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import safety
+import profile_checks as checks
+from safety import Refusal
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = SKILL_ROOT / "resources" / "clash-tun-cn-whitelist.yaml"
@@ -29,37 +30,30 @@ STEAM_DNS_DOMAINS = [
     "+.s.team", "+.valvesoftware.com",
 ]
 
-SECRET_KEYS = {"password", "uuid", "obfs-password", "username"}
 TCP_PROTOCOLS = {"ss", "vless", "vmess", "trojan", "socks5", "http"}
 HY2_ALLOWED_KEYS = {
     "name", "type", "server", "port", "password", "obfs", "obfs-password",
     "sni", "skip-cert-verify", "alpn", "up", "down", "fingerprint", "udp",
     "interface-name", "dialer-proxy",
 }
-YAML_BOOL_STRS = {
-    "true", "false", "yes", "no", "on", "off", "null", "~", "y", "n",
-}
 REALITY_TEXT_KEYS = {"public-key", "short-id"}
 REALITY_BOOL_KEY = "support-x25519mlkem768"
-STRING_ONLY_KEYS = {
-    "name", "password", "obfs-password", "uuid", "username",
-    "server", "servername", "sni", "public-key", "short-id",
-    "cipher", "flow", "client-fingerprint",
-}
 
 
 def b64decode_padded(raw: str) -> bytes:
     s = raw.strip().replace("-", "+").replace("_", "/")
     pad = (-len(s)) % 4
-    return base64.b64decode(s + ("=" * pad))
+    return base64.b64decode(s + ("=" * pad), validate=True)
 
 
-def parse_bool_param(val, default=False) -> bool:
+def parse_bool_param(val, default=False):
     if val is None:
         return default
-    if isinstance(val, bool):
-        return val
-    return str(val).strip().lower() in ("1", "true", "yes", "on")
+    if str(val).lower() in ("1", "true", "yes", "on"):
+        return True
+    if str(val).lower() in ("0", "false", "no", "off"):
+        return False
+    raise Refusal("INVALID_BOOLEAN")
 
 
 def strip_ipv6_brackets(host: str) -> str:
@@ -93,7 +87,7 @@ def parse_vless(uri: str) -> dict:
         "type": "vless",
         "server": strip_ipv6_brackets(u.hostname),
         "port": int(u.port),
-        "uuid": urllib.parse.unquote(u.username),
+        "uuid": urllib.parse.unquote(u.username, errors="strict"),
         "udp": True,
         "tls": security in ("tls", "reality"),
         "skip-cert-verify": parse_bool_param(q.get("allowinsecure") or q.get("insecure"), False),
@@ -113,8 +107,6 @@ def parse_vless(uri: str) -> dict:
         if q.get("pbk"):
             ropts["public-key"] = q["pbk"]
         ropts["short-id"] = q.get("sid", "")
-        if q.get("mldsa65verify") or q.get("pqv"):
-            ropts["support-x25519mlkem768"] = True
         node["reality-opts"] = ropts
     return node
 
@@ -131,7 +123,7 @@ def parse_ss(uri: str) -> dict:
 
     if "@" in body:
         userinfo, hostport = body.rsplit("@", 1)
-        userinfo_unquoted = urllib.parse.unquote(userinfo)
+        userinfo_unquoted = urllib.parse.unquote(userinfo, errors="strict")
         if ":" in userinfo_unquoted and not re.fullmatch(r"[A-Za-z0-9+/=_-]+", userinfo_unquoted):
             cred = userinfo_unquoted
         else:
@@ -181,7 +173,7 @@ def parse_trojan(uri: str) -> dict:
         "type": "trojan",
         "server": strip_ipv6_brackets(u.hostname),
         "port": int(u.port),
-        "password": urllib.parse.unquote(u.username),
+        "password": urllib.parse.unquote(u.username, errors="strict"),
         "udp": True,
         "skip-cert-verify": parse_bool_param(q.get("allowinsecure") or q.get("insecure"), False),
         "network": net,
@@ -198,7 +190,20 @@ def parse_trojan(uri: str) -> dict:
 
 def parse_vmess(uri: str) -> dict:
     raw = uri[len("vmess://"):].strip()
-    data = json.loads(b64decode_padded(raw).decode("utf-8"))
+    data = safety.strict_json(b64decode_padded(raw).decode("utf-8"))
+    if not isinstance(data, dict) or set(data) - {
+        "v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls",
+        "sni", "fp", "alpn", "allowInsecure", "skip-cert-verify"
+    }:
+        raise Refusal("UNSUPPORTED_VMESS_FIELD")
+    if data.get("type") not in (None, "", "none") or data.get("path") not in (None, "", "/"):
+        raise Refusal("UNSUPPORTED_TRANSPORT")
+    if str(data.get("tls", "")).lower() not in ("", "none", "tls", "0", "1", "false", "true"):
+        raise Refusal("UNSUPPORTED_TLS_OPTION")
+    if data.get("sni") and data.get("host") and data["sni"] != data["host"]:
+        raise Refusal("AMBIGUOUS_SERVER_NAME")
+    if type(data.get("port")) not in (str, int) or not re.fullmatch(r"[0-9]{1,5}", str(data.get("port"))):
+        raise Refusal("INVALID_PORT")
     if not data.get("add") or not data.get("port") or not data.get("id"):
         raise ValueError("VMess 連結缺少伺服器、端口或 UUID")
     net = str(data.get("net") or "tcp").strip().lower() or "tcp"
@@ -217,6 +222,8 @@ def parse_vmess(uri: str) -> dict:
         "network": net,
     }
     sni = data.get("sni") or data.get("host")
+    if sni and not tls_on:
+        raise Refusal("TLS_REQUIRED")
     if tls_on and sni:
         node["servername"] = str(sni).strip()
     if data.get("fp"):
@@ -239,7 +246,7 @@ def parse_hysteria2(uri: str) -> dict:
         "type": "hysteria2",
         "server": strip_ipv6_brackets(u.hostname),
         "port": int(u.port),
-        "password": urllib.parse.unquote(u.username),
+        "password": urllib.parse.unquote(u.username, errors="strict"),
         "skip-cert-verify": parse_bool_param(q.get("insecure") or q.get("allowinsecure"), False),
     }
     if q.get("sni"):
@@ -269,9 +276,9 @@ def parse_socks_or_http(uri: str, scheme: str) -> dict:
         "port": int(u.port),
     }
     if u.username:
-        node["username"] = urllib.parse.unquote(u.username)
+        node["username"] = urllib.parse.unquote(u.username, errors="strict")
     if u.password:
-        node["password"] = urllib.parse.unquote(u.password)
+        node["password"] = urllib.parse.unquote(u.password, errors="strict")
     if scheme == "https" or parse_bool_param(q.get("tls"), False):
         node["tls"] = True
         node["skip-cert-verify"] = parse_bool_param(q.get("insecure") or q.get("allowinsecure"), False)
@@ -280,132 +287,62 @@ def parse_socks_or_http(uri: str, scheme: str) -> dict:
     return node
 
 
-def _parse_yaml_scalar(raw: str, force_str: bool = False):
-    s = raw.strip()
-    if s == "":
-        return ""
-    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
-        quote = s[0]
-        inner = s[1:-1]
-        if quote == "'":
-            return inner.replace("''", "'")
-        return bytes(inner, "utf-8").decode("unicode_escape")
-    # Strip trailing inline comment for unquoted values
-    if " #" in s:
-        s = s.split(" #", 1)[0].rstrip()
-    if force_str:
-        return s
-    low = s.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    if low in ("null", "~"):
-        return None
-    if re.fullmatch(r"-?\d+", s):
-        return int(s)
-    if s.startswith("[") and s.endswith("]"):
-        inner = s[1:-1].strip()
-        if not inner:
-            return []
-        return [_parse_yaml_scalar(part) for part in inner.split(",")]
-    return s
-
-
-def parse_yaml_snippet(text: str) -> dict:
-    """Minimal stdlib YAML parser for a single Clash proxy node snippet (block or inline JSON/flow)."""
-    stripped = text.strip()
-    if stripped.startswith("- "):
-        stripped = stripped[2:].lstrip()
-    if stripped.startswith("{") and stripped.endswith("}"):
-        # Handle inline Clash flow mapping: {name: foo, type: ss, ...}
-        try:
-            obj = json.loads(stripped)
-            if isinstance(obj, dict):
-                return obj
-        except json.JSONDecodeError:
-            inner = stripped[1:-1].strip()
-            result = {}
-            for pair in re.split(r",(?=(?:[^'\"]*['\"][^'\"]*['\"])*[^'\"]*$)", inner):
-                if ":" not in pair:
-                    continue
-                k, v = pair.split(":", 1)
-                key = k.strip().strip("'\"")
-                result[key] = _parse_yaml_scalar(v, force_str=key in STRING_ONLY_KEYS)
-            if result:
-                return result
-
-    lines = []
-    for raw_line in text.splitlines():
-        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
-            continue
-        lines.append(raw_line)
-    if not lines:
-        raise ValueError("空白的 YAML 節點片段")
-
-    # Normalize leading "- " on first item line
-    first = lines[0]
-    m = re.match(r"^(\s*)-\s+(.*)$", first)
-    if m:
-        base_indent = len(m.group(1)) + 2
-        lines[0] = (" " * base_indent) + m.group(2)
-    else:
-        base_indent = len(first) - len(first.lstrip())
-
-    node = {}
-    current_key = None
-    current_indent = None
-    for line in lines:
-        indent = len(line) - len(line.lstrip())
-        content = line.strip()
-        if indent <= base_indent:
-            current_key = None
-            current_indent = None
-            if content.startswith("- "):
-                # Ignore subsequent nodes if caller passed multiple; use first node only
-                if node:
-                    break
-                content = content[2:].strip()
-            if ":" not in content:
-                continue
-            k, v = content.split(":", 1)
-            k = k.strip().strip("'\"")
-            v = v.strip()
-            if v == "":
-                current_key = k
-                current_indent = indent
-                node[k] = None
-            else:
-                node[k] = _parse_yaml_scalar(v, force_str=k in STRING_ONLY_KEYS)
-        elif current_key is not None and indent > current_indent:
-            if content.startswith("- "):
-                if not isinstance(node[current_key], list):
-                    node[current_key] = []
-                node[current_key].append(_parse_yaml_scalar(content[2:]))
-            elif ":" in content:
-                if not isinstance(node[current_key], dict):
-                    node[current_key] = {}
-                sk, sv = content.split(":", 1)
-                skey = sk.strip().strip("'\"")
-                node[current_key][skey] = _parse_yaml_scalar(sv, force_str=skey in STRING_ONLY_KEYS)
-    if not node.get("type") or not node.get("server"):
-        raise ValueError("無法從 YAML 片段解析出有效的 type 與 server 欄位")
-    return node
-
-
-def load_input_text(raw: str) -> str:
-    s = raw.strip()
-    if s == "-":
-        return sys.stdin.read().strip()
-    if "\n" not in s and len(s) < 512:
-        p = Path(s).expanduser()
-        if p.is_file():
-            return p.read_text(encoding="utf-8").strip()
-    return s
+def parse_yaml_snippet(text):
+    return checks.parse_mapping(text)
 
 
 def parse_node(raw: str) -> dict:
-    text = load_input_text(raw)
+    text = raw.strip()
+    if not text:
+        raise Refusal("INVALID_NODE")
+    if re.match(r"^[a-zA-Z0-9]+://", text):
+        checks.plain(text)
+        parsed = urllib.parse.urlsplit(text)
+        scheme = parsed.scheme.lower()
+        if re.search(r"%(?![0-9a-fA-F]{2})", text):
+            raise Refusal("INVALID_PERCENT_ENCODING")
+        if scheme not in {"vmess", "ss"} and parsed.path not in {"", "/"}:
+            raise Refusal("UNSUPPORTED_PATH")
+        if scheme in {"vless", "trojan", "hysteria2", "hy2"} and parsed.password is not None:
+            raise Refusal("ENCODE_USERINFO")
+        if scheme in {"socks5", "socks", "http", "https"} and parsed.username is not None and not (
+                parsed.username and parsed.password):
+            raise Refusal("INCOMPLETE_CREDENTIAL_PAIR")
+        query = parsed.query
+        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True, errors="strict", strict_parsing=True) if query else []
+        if len({k.lower() for k,v in pairs}) != len(pairs):
+            raise Refusal("DUPLICATE_QUERY_KEY")
+        opts = {k.lower():v for k,v in pairs}
+        common = {"insecure", "allowinsecure", "skip-cert-verify", "sni"}
+        supported = {
+            "trojan": common | {"type", "peer", "fp", "alpn", "security"},
+            "vless": common | {"type", "security", "servername", "flow", "fp", "alpn", "pbk", "sid", "encryption"},
+            "hysteria2": common | {"obfs", "obfs-password", "alpn"},
+            "socks": common | {"tls"},
+        }
+        normalized = {"socks5":"socks", "http":"socks", "https":"socks", "hy2":"hysteria2"}.get(scheme, scheme)
+        if set(opts) - supported.get(normalized, set()):
+            raise Refusal("UNSUPPORTED_URI_FIELD")
+        if scheme == "https" and not parse_bool_param(opts.get("tls"), True):
+            raise Refusal("TLS_REQUIRED")
+        if normalized == "socks" and opts.get("sni") and scheme != "https" and not parse_bool_param(opts.get("tls")):
+            raise Refusal("TLS_REQUIRED")
+        if opts.get("encryption", "none") != "none" or (
+                {"sid","pbk"} & set(opts) and opts.get("security","").lower() != "reality"):
+            raise Refusal("UNSUPPORTED_SECURITY_OPTION")
+        if scheme == "trojan" and opts.get("security","tls").lower() != "tls":
+            raise Refusal("TLS_REQUIRED")
+        if opts.get("sni") and any(opts.get(k,opts["sni"]) != opts["sni"] for k in ("peer","servername")):
+            raise Refusal("AMBIGUOUS_SERVER_NAME")
+        for key, value in pairs:
+            if key.lower() in {"insecure", "allowinsecure", "skip-cert-verify"} and parse_bool_param(value):
+                raise Refusal("CERTIFICATE_VERIFICATION_REQUIRED")
+            if key.lower() == "security" and value.lower() not in {"", "none", "tls", "reality"}:
+                raise Refusal("UNSUPPORTED_TLS_OPTION")
+    return checks.validate(_parse_input(text))
+
+
+def _parse_input(text):
     low = text.lower()
     if low.startswith("vless://"):
         return parse_vless(text)
@@ -480,25 +417,8 @@ def validate_routeguard_node(node: dict, role: str) -> list:
 
 
 def yaml_quote(val) -> str:
-    if isinstance(val, bool):
-        return "true" if val else "false"
-    if isinstance(val, int):
-        return str(val)
-    if val is None:
-        return "null"
-    s = str(val)
-    if s == "":
-        return "''"
-    needs_quote = (
-        s.lower() in YAML_BOOL_STRS
-        or re.fullmatch(r"[-+]?(\d+(\.\d*)?|\.\d+)", s) is not None
-        or s[0] in ("-", "?", ":", ",", "[", "]", "{", "}", "#", "&", "*", "!", "|", ">", "'", '"', "%", "@", "`", " ")
-        or s[-1] == " "
-        or any(ch in s for ch in (": ", " #", "\n", "\r", "\t"))
-    )
-    if needs_quote:
-        return "'" + s.replace("'", "''") + "'"
-    return s
+    # JSON string literals are valid YAML double-quoted scalars.
+    return json.dumps(val, ensure_ascii=False, allow_nan=False)
 
 
 def render_node_yaml(node: dict) -> str:
@@ -538,16 +458,8 @@ def strip_optional_markers(content: str) -> str:
     return re.sub(r"^[ \t]*# \[OPTIONAL:[A-Z_]+_(?:START|END)\]\n?", "", content, flags=re.MULTILINE)
 
 
-def sanitize_node_summary(node: dict) -> dict:
-    out = {}
-    for k, v in node.items():
-        if k in SECRET_KEYS:
-            out[k] = "<redacted>"
-        elif k == "reality-opts" and isinstance(v, dict):
-            out[k] = {rk: "<redacted>" if rk in ("public-key", "short-id") else rv for rk, rv in v.items()}
-        else:
-            out[k] = v
-    return out
+def sanitize_node_summary(node):
+    return checks.summary(node)
 
 
 # Core AI / US-strict / RouteGuard self-check domains that MUST NEVER be offloaded to an airport sub
@@ -689,22 +601,30 @@ SUB_CATEGORY_RULES = {
 }
 
 
+
+def rule_file(path):
+    if not path:
+        return []
+    return [ln.strip().removeprefix("- ").strip() for ln in safety.read_text(path).splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(
+    parser = safety.Parser(
         description="Parse front/landing nodes (plus optional airport subscription) and generate a TUN + CN whitelist Clash YAML."
     )
-    parser.add_argument("--front", help="Front node share URI, YAML snippet, or file path")
-    parser.add_argument("--landing", help="Landing node share URI, YAML snippet, or file path")
-    parser.add_argument("--single", help="Single node share URI/YAML (not compatible with RouteGuard two-hop)")
+    parser.add_argument("--front", help="Front node private file or - (URI, JSON or simple YAML)")
+    parser.add_argument("--landing", help="Landing node private file or - (URI, JSON or simple YAML)")
+    parser.add_argument("--single", help="Single node private file (not compatible with RouteGuard two-hop)")
     parser.add_argument("--front-name", default="前置节点", help="Name for the front node (default: 前置节点)")
     parser.add_argument("--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)")
-    parser.add_argument("--sub-url", action="append", default=[], help="REQUIRED in standard three-lane mode: regular airport subscription URL (repeatable for multi-airport failover in one unified group)")
+    parser.add_argument("--sub-url", action="append", default=[], help="Deprecated. Use --subscriptions-file or --input-json")
     parser.add_argument("--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)")
     parser.add_argument("--sub-strategy", choices=["fallback", "url-test"], default="fallback", help="Selection strategy for the unified airport group: fallback (stable IP failover, default) or url-test (lowest latency)")
     parser.add_argument("--sub-filter", default="", help="Optional regex filter to include only specific nodes from airport subscriptions")
     parser.add_argument("--sub-exclude-filter", default=DEFAULT_SUB_EXCLUDE_FILTER, help="Regex exclude-filter to strip junk info/free nodes from airport subscriptions (pass empty string to disable)")
     parser.add_argument("--sub-categories", default="dev_downloads,gaming,media,social_media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: all 4)")
-    parser.add_argument("--allow-single-group", action="store_true", help="Explicit override ONLY when the user explicitly confirms in writing to skip the regular airport subscription")
+    parser.add_argument("--allow-single-group", action="store_true", help="Select a single proxy group without extra subscriptions")
     parser.add_argument("--extra-sub-rule", action="append", default=[], help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)")
     parser.add_argument("--extra-sub-file", type=Path, help="File containing newline-separated rules to route to --sub-name (e.g. from scan_split_routing.py --export-sub-rules)")
     parser.add_argument("--cn-geo-fallback", action="store_true", help="Opt-in safe CN fallback (GEOSITE,cn,DIRECT + GEOIP,CN,DIRECT,no-resolve + geosite:cn DoH) before MATCH,PROXY")
@@ -717,25 +637,27 @@ def main() -> int:
     parser.add_argument("--extra-direct", action="append", default=[], help="Additional Clash DIRECT rule (repeatable, e.g. from scan_split_routing.py)")
     parser.add_argument("--extra-direct-file", type=Path, help="File containing newline-separated Clash DIRECT rules to merge")
     parser.add_argument("--allow-non-routeguard", action="store_true", help="Warn instead of failing on RouteGuard constraints")
-    parser.add_argument("--skip-mihomo-test", action="store_true", help="Skip automatic verge-mihomo -t kernel syntax validation")
+    parser.add_argument("--skip-mihomo-test", action="store_true", help="Compatibility flag. Static generation is offline")
     parser.add_argument("--check-only", action="store_true", help="Validate nodes and print sanitized JSON without writing output")
+    parser.add_argument("--input-json", help="Private JSON file or - for redirected stdin")
+    parser.add_argument("--subscriptions-file", help="Private file with one HTTPS URL per line")
+    parser.add_argument("--require-subscription", action="store_true", help="Require an extra subscription group")
     args = parser.parse_args()
-
-    sub_urls = [u.strip() for u in (args.sub_url or []) if u and u.strip()]
-
-    if args.single and (args.front or args.landing):
-        print("錯誤：--single 與 --front/--landing 不可同時使用", file=sys.stderr)
-        return 2
-    if not args.single and not (args.front and args.landing):
-        print("錯誤：請提供 --front 與 --landing（雙跳模式），或提供 --single（單節點模式）", file=sys.stderr)
-        return 2
+    sub_urls = safety.input_bundle(args)
+    checks.check_subscriptions(sub_urls)
+    checks.names(args.front_name, args.landing_name, args.sub_name)
+    if args.sub_filter:
+        checks.plain(args.sub_filter)
+    if args.sub_exclude_filter:
+        checks.plain(args.sub_exclude_filter)
+    if args.template != DEFAULT_TEMPLATE:
+        raise Refusal("ONLY_BUNDLED_TEMPLATE")
     if not args.check_only and not args.output:
-        print("錯誤：請指定 --output <輸出路徑> 或使用 --check-only", file=sys.stderr)
-        return 2
-    if not sub_urls and not args.allow_single_group:
-        print("錯誤：標準三軌模式必須提供 --sub-url <普通機場訂閱連結>（支援重複傳入多條訂閱自動容災）；僅在使用者明確書面放棄普通機場分流時才可加 --allow-single-group", file=sys.stderr)
-        return 2
-
+        raise Refusal("OUTPUT_REQUIRED", 2)
+    if not sub_urls and (args.require_subscription or args.extra_sub_rule or args.extra_sub_file):
+        raise Refusal("SUBSCRIPTION_REQUIRED", 2)
+    if not sub_urls and not args.check_only and not args.allow_single_group:
+        raise Refusal("SELECT_SINGLE_GROUP_OR_SUBSCRIPTION", 2)
     nodes = []
     warnings = []
     errors = []
@@ -768,139 +690,43 @@ def main() -> int:
         # while also listing front so Clash Verge UI displays both nodes for visibility & latency tests.
         group_members = [landing["name"], front["name"]]
 
-    # Parse & validate optional extra DIRECT rules (from scan_split_routing.py or user selection)
-    raw_extra_rules = list(args.extra_direct or [])
-    if args.extra_direct_file:
-        ef = args.extra_direct_file.expanduser()
-        if not ef.is_file():
-            print(f"錯誤：找不到自訂分流規則檔 {ef}", file=sys.stderr)
-            return 2
-        for ln in ef.read_text(encoding="utf-8").splitlines():
-            s = ln.strip()
-            if not s or s.startswith("#"):
-                continue
-            if s.startswith("- "):
-                s = s[2:].strip()
-            raw_extra_rules.append(s)
 
+    protected = PROTECTED_HOME_IP_DOMAINS
+    direct = [checks.normalized_rule(r, "DIRECT", protected)
+              for r in (args.extra_direct or []) + rule_file(args.extra_direct_file)]
     validated_extra_proc = []
-    validated_extra_other = []
-    seen_extra = set()
-    for rule in raw_extra_rules:
-        r = rule.strip().strip("'\"")
-        if not r or r in seen_extra:
-            continue
-        upper = r.upper()
-        if upper.startswith("GEOIP,CN,DIRECT") or upper.startswith("MATCH,DIRECT"):
-            errors.append(f"[自訂分流拒絕] 嚴禁加入全域直連規則（違反嚴格白名單防漏設計）：{r}")
-            continue
-        if not (upper.endswith(",DIRECT") or upper.endswith(",DIRECT,NO-RESOLVE")):
-            errors.append(f"[自訂分流拒絕] 僅允許注入 DIRECT 分流規則，收到：{r}")
-            continue
-        seen_extra.add(r)
-        if upper.startswith(("PROCESS-", "AND,((PROCESS-")):
-            validated_extra_proc.append(r)
-        else:
-            validated_extra_other.append(r)
-
-    # Parse & validate optional secondary airport subscription(s) & high-traffic offload rules
-    sub_name = args.sub_name.strip() or "日常高流量"
-    validated_sub_rules = []
-    seen_sub = set()
+    validated_extra_other = list(dict.fromkeys(direct))
+    sub_name = args.sub_name
     chosen_sub_cats = []
-
+    validated_sub_rules = []
     if sub_urls:
-        bad_url = False
-        for u in sub_urls:
-            if not (u.startswith("http://") or u.startswith("https://")):
-                errors.append("[普通機場訂閱] --sub-url 必須為 http:// 或 https:// 訂閱連結")
-                bad_url = True
-        if not bad_url:
-            raw_cats = [c.strip().lower() for c in (args.sub_categories or "").split(",") if c.strip()]
-            raw_sub_entries = []
-            for cat in raw_cats:
-                if cat == "none":
-                    continue
-                if cat not in SUB_CATEGORY_RULES:
-                    errors.append(f"[普通機場分流] 未知分類 {cat}（可用: {', '.join(SUB_CATEGORY_RULES.keys())}, none）")
-                    continue
-                chosen_sub_cats.append(cat)
-                raw_sub_entries.extend(SUB_CATEGORY_RULES[cat])
-
-            raw_sub_entries.extend(args.extra_sub_rule or [])
-            if args.extra_sub_file:
-                sf = args.extra_sub_file.expanduser()
-                if not sf.is_file():
-                    print(f"錯誤：找不到高流量分流規則檔 {sf}", file=sys.stderr)
-                    return 2
-                for ln in sf.read_text(encoding="utf-8").splitlines():
-                    s = ln.strip()
-                    if not s or s.startswith("#"):
-                        continue
-                    if s.startswith("- "):
-                        s = s[2:].strip()
-                    raw_sub_entries.append(s)
-
-            for entry in raw_sub_entries:
-                e = entry.strip().strip("'\"")
-                if not e:
-                    continue
-                parts = [p.strip() for p in e.split(",")]
-                if len(parts) < 2:
-                    errors.append(f"[高流量分流拒絕] 無效規則格式：{e}")
-                    continue
-                rtype = parts[0].upper()
-                val = parts[1]
-                if rtype in ("GEOIP", "MATCH"):
-                    errors.append(f"[高流量分流拒絕] 不可將 {e} 導向普通機場")
-                    continue
-                # Hard guard: NEVER allow core AI / Google Account / RouteGuard self-check domains into airport sub
-                val_low = val.lower()
-                if rtype in ("DOMAIN", "DOMAIN-SUFFIX") and any(
-                    val_low == p or val_low.endswith("." + p) for p in PROTECTED_HOME_IP_DOMAINS
-                ):
-                    errors.append(f"[防風控紅線] 核心美區／AI／自檢網域 ({val}) 禁止分流至普通機場，必須留在家寬 PROXY！")
-                    continue
-                no_res = ",no-resolve" if any(p.lower() == "no-resolve" for p in parts[2:]) else ""
-                full_rule = f"{rtype},{val},{sub_name}{no_res}"
-                if full_rule not in seen_sub:
-                    seen_sub.add(full_rule)
-                    validated_sub_rules.append(full_rule)
-    elif args.extra_sub_rule or args.extra_sub_file:
-        warnings.append("提供了 --extra-sub-rule / --extra-sub-file 但未提供 --sub-url，已略過普通機場分組。")
+        raw = []
+        for cat in dict.fromkeys(args.sub_categories.split(",")):
+            cat = cat.strip()
+            if cat == "none":
+                continue
+            if cat not in SUB_CATEGORY_RULES:
+                raise Refusal("UNKNOWN_CATEGORY", 2)
+            chosen_sub_cats.append(cat)
+            raw.extend(SUB_CATEGORY_RULES[cat])
+        raw.extend(args.extra_sub_rule or [])
+        raw.extend(rule_file(args.extra_sub_file))
+        validated_sub_rules = list(dict.fromkeys(checks.normalized_rule(r, sub_name, protected) for r in raw))
 
     report = {
         "mode": "single-node" if args.single else "two-hop",
-        "routingTopology": "two-group-with-airport-offload" if sub_urls else "single-group",
-        "routeguardCompatible": (not args.single) and (len(errors) == 0) and (len(warnings) == 0),
-        "tailscaleDirect": not args.no_tailscale_direct,
-        "cnGeoFallback": bool(args.cn_geo_fallback),
+        "routeguardCompatible": not args.single and not errors and not warnings,
         "nodes": [sanitize_node_summary(n) for n in nodes],
-        "proxyGroupMembers": group_members,
-        "extraDirectRulesAdded": validated_extra_proc + validated_extra_other,
-        "airportSub": {
-            "enabled": bool(sub_urls),
-            "providerCount": len(sub_urls),
-            "groupName": sub_name if sub_urls else None,
-            "strategy": args.sub_strategy if sub_urls else None,
-            "excludeJunkNodes": bool(args.sub_exclude_filter) if sub_urls else False,
-            "urls": ["<redacted>"] * len(sub_urls),
-            "categories": chosen_sub_cats,
-            "rulesCount": len(validated_sub_rules),
-        },
-        "warnings": warnings,
-        "errors": errors,
+        "airportSub": {"enabled": bool(sub_urls), "providerCount": len(sub_urls),
+                       "categories": chosen_sub_cats, "rulesCount": len(validated_sub_rules)},
+        "runtimeRouting": "UNKNOWN",
+        "mihomoValidation": "NOT_TESTED",
+        "extraDirectCount": len(validated_extra_other),
+        "warningCount": len(warnings),
     }
-
     if errors:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 1
-
-    if args.check_only:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0
-
-    template_text = args.template.read_text(encoding="utf-8")
+        raise Refusal("INCOMPATIBLE_NODE")
+    template_text = DEFAULT_TEMPLATE.read_text(encoding="utf-8")
     if args.no_apple_direct:
         template_text = strip_optional_block(template_text, "APPLE")
     if args.no_docker_direct:
@@ -1076,58 +902,16 @@ def main() -> int:
     else:
         final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__\n", "").replace("# __EXTRA_DIRECT_DOMAIN_RULES__", "")
 
-    out_path = args.output.expanduser().resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(final_yaml, encoding="utf-8")
-    os.chmod(out_path, 0o600)
 
-    # Best-effort offline Mihomo kernel syntax validation if Clash Verge is installed
-    mihomo_bin = Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
-    clash_data_dir = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-    if args.skip_mihomo_test:
-        report["mihomoValidation"] = "skipped_by_flag"
-    elif not mihomo_bin.is_file():
-        report["mihomoValidation"] = "skipped_clash_verge_not_installed"
-    else:
-        # Prepare a temporary test dir symlinking geo files if readable, so we never write to Clash data dir
-        tdir = Path(tempfile.mkdtemp(prefix="mihomo-validate-"))
-        try:
-            geo_ready = False
-            for gfn in ("Country.mmdb", "geoip.dat", "geosite.dat", "ASN.mmdb"):
-                src = clash_data_dir / gfn
-                try:
-                    if src.is_file():
-                        os.symlink(src, tdir / gfn)
-                        if gfn == "geosite.dat":
-                            geo_ready = True
-                except OSError:
-                    pass
-            if args.cn_geo_fallback and not geo_ready:
-                report["mihomoValidation"] = "skipped_geosite_unreadable_in_current_env"
-            else:
-                res = subprocess.run(
-                    [str(mihomo_bin), "-t", "-d", str(tdir), "-f", str(out_path)],
-                    capture_output=True, text=True, timeout=15,
-                )
-                combined = (res.stdout or "") + "\n" + (res.stderr or "")
-                if res.returncode == 0:
-                    report["mihomoValidation"] = "passed"
-                elif any(tok in combined.lower() for tok in ("operation not permitted", "no such host", "network is unreachable", "can't download", "download mmdb", "geosite")):
-                    report["mihomoValidation"] = "skipped_offline_or_sandbox"
-                else:
-                    report["mihomoValidation"] = "failed"
-                    report["errors"].append(f"[Mihomo 內核校驗失敗] {combined.strip()[-400:]}")
-                    print(json.dumps(report, ensure_ascii=False, indent=2))
-                    return 1
-        except Exception as exc:
-            report["mihomoValidation"] = f"skipped_error:{exc}"
-        finally:
-            shutil.rmtree(tdir, ignore_errors=True)
-
-    report["outputPath"] = str(out_path)
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if "# __" in final_yaml or "# [OPTIONAL:" in final_yaml:
+        raise Refusal("UNRESOLVED_TEMPLATE_MARKER")
+    if not args.check_only:
+        safety.atomic_write(args.output, final_yaml)
+    report["status"] = "STATIC_VALID"
+    report["written"] = not args.check_only
+    safety.emit(report)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(safety.cli(main))
