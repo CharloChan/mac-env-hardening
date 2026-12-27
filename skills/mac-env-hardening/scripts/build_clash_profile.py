@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Parse proxy share URIs or Clash YAML snippets, validate RouteGuard compatibility,
-and generate a sanitized single-group TUN + anti-leak DNS + CN whitelist Clash profile.
+and generate a private Clash TUN candidate with optional subscription groups.
 
-Zero external dependencies: runs on stock macOS /usr/bin/python3.
+The default builder uses Python 3.9+ with the standard library.
 """
+
 import base64
 import json
 import re
@@ -14,27 +15,46 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import safety
+import routing
 import profile_checks as checks
 from safety import Refusal
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE = SKILL_ROOT / "resources" / "clash-tun-cn-whitelist.yaml"
-DEFAULT_SUB_EXCLUDE_FILTER = (
-    r"(?i)(剩余|剩餘|流量|到期|重置|官网|官網|套餐|建议|建議|过滤|過濾|expire|traffic|notice|免费|免費|返利|群组|群組|公告|客服)"
-)
+DEFAULT_SUB_EXCLUDE_FILTER = r"(?i)(剩余|剩餘|流量|到期|重置|官网|官網|套餐|建议|建議|过滤|過濾|expire|traffic|notice|免费|免費|返利|群组|群組|公告|客服)"
 CF_TUNNEL_DOMAINS = ["+.argotunnel.com", "+.cftunnel.com", "api.cloudflare.com"]
 STEAM_DNS_DOMAINS = [
-    "+.steampowered.com", "+.steamcommunity.com", "+.steamstatic.com",
-    "+.steamcontent.com", "+.steamserver.net", "+.steamusercontent.com",
-    "+.steamgames.com", "+.steam-chat.com", "+.steamstat.us",
-    "+.s.team", "+.valvesoftware.com",
+    "+.steampowered.com",
+    "+.steamcommunity.com",
+    "+.steamstatic.com",
+    "+.steamcontent.com",
+    "+.steamserver.net",
+    "+.steamusercontent.com",
+    "+.steamgames.com",
+    "+.steam-chat.com",
+    "+.steamstat.us",
+    "+.s.team",
+    "+.valvesoftware.com",
 ]
 
 TCP_PROTOCOLS = {"ss", "vless", "vmess", "trojan", "socks5", "http"}
 HY2_ALLOWED_KEYS = {
-    "name", "type", "server", "port", "password", "obfs", "obfs-password",
-    "sni", "skip-cert-verify", "alpn", "up", "down", "fingerprint", "udp",
-    "interface-name", "dialer-proxy",
+    "name",
+    "type",
+    "server",
+    "port",
+    "password",
+    "obfs",
+    "obfs-password",
+    "sni",
+    "skip-cert-verify",
+    "alpn",
+    "up",
+    "down",
+    "fingerprint",
+    "udp",
+    "interface-name",
+    "dialer-proxy",
 }
 REALITY_TEXT_KEYS = {"public-key", "short-id"}
 REALITY_BOOL_KEY = "support-x25519mlkem768"
@@ -112,7 +132,7 @@ def parse_vless(uri: str) -> dict:
 
 
 def parse_ss(uri: str) -> dict:
-    body = uri[len("ss://"):]
+    body = uri[len("ss://") :]
     frag = ""
     if "#" in body:
         body, frag = body.split("#", 1)
@@ -189,13 +209,38 @@ def parse_trojan(uri: str) -> dict:
 
 
 def parse_vmess(uri: str) -> dict:
-    raw = uri[len("vmess://"):].strip()
+    raw = uri[len("vmess://") :].strip()
     data = safety.strict_json(b64decode_padded(raw).decode("utf-8"))
     if not isinstance(data, dict) or set(data) - {
-        "v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls",
-        "sni", "fp", "alpn", "allowInsecure", "skip-cert-verify"
+        "v",
+        "ps",
+        "add",
+        "port",
+        "id",
+        "aid",
+        "scy",
+        "net",
+        "type",
+        "host",
+        "path",
+        "tls",
+        "sni",
+        "fp",
+        "alpn",
+        "allowInsecure",
+        "skip-cert-verify",
     }:
         raise Refusal("UNSUPPORTED_VMESS_FIELD")
+    for flag in ("allowInsecure", "skip-cert-verify"):
+        if flag in data and parse_bool_param(data[flag]):
+            raise Refusal("CERTIFICATE_VERIFICATION_REQUIRED")
+    for field in ("add", "id", "net", "scy", "host", "sni", "fp"):
+        if field in data and not isinstance(data[field], str):
+            raise Refusal("INVALID_VMESS_FIELD")
+    if "aid" in data and (
+        type(data["aid"]) not in (str, int) or not re.fullmatch("[0-9]{1,5}", str(data["aid"]))
+    ):
+        raise Refusal("INVALID_ALTER_ID")
     if data.get("type") not in (None, "", "none") or data.get("path") not in (None, "", "/"):
         raise Refusal("UNSUPPORTED_TRANSPORT")
     if str(data.get("tls", "")).lower() not in ("", "none", "tls", "0", "1", "false", "true"):
@@ -218,7 +263,9 @@ def parse_vmess(uri: str) -> dict:
         "cipher": str(data.get("scy") or "auto").strip(),
         "udp": True,
         "tls": tls_on,
-        "skip-cert-verify": parse_bool_param(data.get("skip-cert-verify") or data.get("allowInsecure"), False),
+        "skip-cert-verify": parse_bool_param(
+            data.get("skip-cert-verify") or data.get("allowInsecure"), False
+        ),
         "network": net,
     }
     sni = data.get("sni") or data.get("host")
@@ -230,7 +277,9 @@ def parse_vmess(uri: str) -> dict:
         node["client-fingerprint"] = str(data["fp"]).strip()
     if data.get("alpn"):
         alpn = data["alpn"]
-        node["alpn"] = alpn if isinstance(alpn, list) else [x.strip() for x in str(alpn).split(",") if x.strip()]
+        node["alpn"] = (
+            alpn if isinstance(alpn, list) else [x.strip() for x in str(alpn).split(",") if x.strip()]
+        )
     return node
 
 
@@ -299,40 +348,58 @@ def parse_node(raw: str) -> dict:
         checks.plain(text)
         parsed = urllib.parse.urlsplit(text)
         scheme = parsed.scheme.lower()
+        if scheme not in {"vmess", "ss"} and any(c.isspace() for c in text.split("#", 1)[0]):
+            raise Refusal("ENCODE_URI_WHITESPACE")
         if re.search(r"%(?![0-9a-fA-F]{2})", text):
             raise Refusal("INVALID_PERCENT_ENCODING")
         if scheme not in {"vmess", "ss"} and parsed.path not in {"", "/"}:
             raise Refusal("UNSUPPORTED_PATH")
         if scheme in {"vless", "trojan", "hysteria2", "hy2"} and parsed.password is not None:
             raise Refusal("ENCODE_USERINFO")
-        if scheme in {"socks5", "socks", "http", "https"} and parsed.username is not None and not (
-                parsed.username and parsed.password):
+        if (
+            scheme in {"socks5", "socks", "http", "https"}
+            and parsed.username is not None
+            and not (parsed.username and parsed.password)
+        ):
             raise Refusal("INCOMPLETE_CREDENTIAL_PAIR")
         query = parsed.query
-        pairs = urllib.parse.parse_qsl(query, keep_blank_values=True, errors="strict", strict_parsing=True) if query else []
-        if len({k.lower() for k,v in pairs}) != len(pairs):
+        pairs = (
+            urllib.parse.parse_qsl(query, keep_blank_values=True, errors="strict", strict_parsing=True)
+            if query
+            else []
+        )
+        if len({k.lower() for k, v in pairs}) != len(pairs):
             raise Refusal("DUPLICATE_QUERY_KEY")
-        opts = {k.lower():v for k,v in pairs}
+        opts = {k.lower(): v for k, v in pairs}
         common = {"insecure", "allowinsecure", "skip-cert-verify", "sni"}
         supported = {
             "trojan": common | {"type", "peer", "fp", "alpn", "security"},
-            "vless": common | {"type", "security", "servername", "flow", "fp", "alpn", "pbk", "sid", "encryption"},
+            "vless": common
+            | {"type", "security", "servername", "flow", "fp", "alpn", "pbk", "sid", "encryption"},
             "hysteria2": common | {"obfs", "obfs-password", "alpn"},
             "socks": common | {"tls"},
         }
-        normalized = {"socks5":"socks", "http":"socks", "https":"socks", "hy2":"hysteria2"}.get(scheme, scheme)
+        normalized = {"socks5": "socks", "http": "socks", "https": "socks", "hy2": "hysteria2"}.get(
+            scheme, scheme
+        )
         if set(opts) - supported.get(normalized, set()):
             raise Refusal("UNSUPPORTED_URI_FIELD")
         if scheme == "https" and not parse_bool_param(opts.get("tls"), True):
             raise Refusal("TLS_REQUIRED")
-        if normalized == "socks" and opts.get("sni") and scheme != "https" and not parse_bool_param(opts.get("tls")):
+        if (
+            normalized == "socks"
+            and opts.get("sni")
+            and scheme != "https"
+            and not parse_bool_param(opts.get("tls"))
+        ):
             raise Refusal("TLS_REQUIRED")
         if opts.get("encryption", "none") != "none" or (
-                {"sid","pbk"} & set(opts) and opts.get("security","").lower() != "reality"):
+            {"sid", "pbk"} & set(opts) and opts.get("security", "").lower() != "reality"
+        ):
             raise Refusal("UNSUPPORTED_SECURITY_OPTION")
-        if scheme == "trojan" and opts.get("security","tls").lower() != "tls":
+        if scheme == "trojan" and opts.get("security", "tls").lower() != "tls":
             raise Refusal("TLS_REQUIRED")
-        if opts.get("sni") and any(opts.get(k,opts["sni"]) != opts["sni"] for k in ("peer","servername")):
+        if opts.get("sni") and any(opts.get(k, opts["sni"]) != opts["sni"] for k in ("peer", "servername")):
             raise Refusal("AMBIGUOUS_SERVER_NAME")
         for key, value in pairs:
             if key.lower() in {"insecure", "allowinsecure", "skip-cert-verify"} and parse_bool_param(value):
@@ -352,7 +419,7 @@ def _parse_input(text):
         return parse_trojan(text)
     if low.startswith("vmess://"):
         return parse_vmess(text)
-    if low.startswith("hysteria2://") or low.startswith("hy2://"):
+    if low.startswith(("hysteria2://", "hy2://")):
         return parse_hysteria2(text)
     if low.startswith(("socks5://", "socks://", "http://", "https://")):
         scheme = low.split("://", 1)[0]
@@ -377,7 +444,9 @@ def validate_routeguard_node(node: dict, role: str) -> list:
         if node.get("obfs") and (not isinstance(node.get("obfs-password"), str) or not node["obfs-password"]):
             issues.append("Hysteria2 啟用混淆但缺少 obfs-password")
     elif ptype not in TCP_PROTOCOLS:
-        issues.append(f"協議 {ptype or '未知'} 不受 RouteGuard 支援（僅支援 VLESS/Trojan/SS/VMess/SOCKS5/HTTP，前置另支援單端口 Hysteria2）")
+        issues.append(
+            f"協議 {ptype or '未知'} 不受 RouteGuard 支援（僅支援 VLESS/Trojan/SS/VMess/SOCKS5/HTTP，前置另支援單端口 Hysteria2）"
+        )
 
     net = str(node.get("network") or "tcp").lower()
     if net not in ("tcp", ""):
@@ -423,10 +492,28 @@ def yaml_quote(val) -> str:
 
 def render_node_yaml(node: dict) -> str:
     preferred_order = [
-        "name", "type", "server", "port", "uuid", "cipher", "alterId",
-        "username", "password", "udp", "tls", "skip-cert-verify",
-        "servername", "sni", "network", "reality-opts", "flow",
-        "client-fingerprint", "alpn", "obfs", "obfs-password", "dialer-proxy",
+        "name",
+        "type",
+        "server",
+        "port",
+        "uuid",
+        "cipher",
+        "alterId",
+        "username",
+        "password",
+        "udp",
+        "tls",
+        "skip-cert-verify",
+        "servername",
+        "sni",
+        "network",
+        "reality-opts",
+        "flow",
+        "client-fingerprint",
+        "alpn",
+        "obfs",
+        "obfs-password",
+        "dialer-proxy",
     ]
     keys = [k for k in preferred_order if k in node] + [k for k in node if k not in preferred_order]
     lines = []
@@ -462,16 +549,36 @@ def sanitize_node_summary(node):
     return checks.summary(node)
 
 
-# Core AI / US-strict / RouteGuard self-check domains that MUST NEVER be offloaded to an airport sub
+# Reserved service and health-check domains are evaluated before optional split rules.
 PROTECTED_HOME_IP_DOMAINS = {
-    "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
-    "google.com", "accounts.google.com", "myaccount.google.com", "myactivity.google.com",
-    "gemini.google.com", "aistudio.google.com", "ipinfo.io", "api.ipify.org", "ipify.org",
-    "recaptcha.net", "recaptcha.google.com", "recaptcha.com", "recaptchaenterprise.googleapis.com",
-    "cursor.com", "cursor.sh", "windsurf.com", "stripe.com", "paypal.com", "wise.com",
+    "claude.ai",
+    "anthropic.com",
+    "openai.com",
+    "chatgpt.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "google.com",
+    "accounts.google.com",
+    "myaccount.google.com",
+    "myactivity.google.com",
+    "gemini.google.com",
+    "aistudio.google.com",
+    "ipinfo.io",
+    "api.ipify.org",
+    "ipify.org",
+    "recaptcha.net",
+    "recaptcha.google.com",
+    "recaptcha.com",
+    "recaptchaenterprise.googleapis.com",
+    "cursor.com",
+    "cursor.sh",
+    "windsurf.com",
+    "stripe.com",
+    "paypal.com",
+    "wise.com",
 }
 
-# Built-in high-bandwidth rule bundles for mandatory secondary airport group (日常高流量)
+# Built-in high-bandwidth rule bundles for optional secondary provider group (日常高流量)
 # Enriched from battle-tested HK / CF / DMIT offload rules (100% generic, zero personal domains)
 SUB_CATEGORY_RULES = {
     "dev_downloads": [
@@ -601,12 +708,7 @@ SUB_CATEGORY_RULES = {
 }
 
 
-
-def rule_file(path):
-    if not path:
-        return []
-    return [ln.strip().removeprefix("- ").strip() for ln in safety.read_text(path).splitlines()
-            if ln.strip() and not ln.strip().startswith("#")]
+TEMPLATE_SHA256 = "ffde24ac4416ca382fd5660693f23763f53205e0566d37d6da66a4fbfdd85175"
 
 
 def main() -> int:
@@ -616,33 +718,130 @@ def main() -> int:
     parser.add_argument("--front", help="Front node private file or - (URI, JSON or simple YAML)")
     parser.add_argument("--landing", help="Landing node private file or - (URI, JSON or simple YAML)")
     parser.add_argument("--single", help="Single node private file (not compatible with RouteGuard two-hop)")
-    parser.add_argument("--front-name", default="前置节点", help="Name for the front node (default: 前置节点)")
-    parser.add_argument("--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)")
-    parser.add_argument("--sub-url", action="append", default=[], help="Deprecated. Use --subscriptions-file or --input-json")
-    parser.add_argument("--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)")
-    parser.add_argument("--sub-strategy", choices=["fallback", "url-test"], default="fallback", help="Selection strategy for the unified airport group: fallback (stable IP failover, default) or url-test (lowest latency)")
-    parser.add_argument("--sub-filter", default="", help="Optional regex filter to include only specific nodes from airport subscriptions")
-    parser.add_argument("--sub-exclude-filter", default=DEFAULT_SUB_EXCLUDE_FILTER, help="Regex exclude-filter to strip junk info/free nodes from airport subscriptions (pass empty string to disable)")
-    parser.add_argument("--sub-categories", default="dev_downloads,gaming,media,social_media", help="Comma-separated high-traffic rule bundles for --sub-url: dev_downloads,gaming,media,social_media,none (default: all 4)")
-    parser.add_argument("--allow-single-group", action="store_true", help="Select a single proxy group without extra subscriptions")
-    parser.add_argument("--extra-sub-rule", action="append", default=[], help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)")
-    parser.add_argument("--extra-sub-file", type=Path, help="File containing newline-separated rules to route to --sub-name (e.g. from scan_split_routing.py --export-sub-rules)")
-    parser.add_argument("--cn-geo-fallback", action="store_true", help="Opt-in safe CN fallback (GEOSITE,cn,DIRECT + GEOIP,CN,DIRECT,no-resolve + geosite:cn DoH) before MATCH,PROXY")
-    parser.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Path to base Clash YAML template")
+    parser.add_argument(
+        "--front-name", default="前置节点", help="Name for the front node (default: 前置节点)"
+    )
+    parser.add_argument(
+        "--landing-name", default="落地节点", help="Name for the landing node (default: 落地节点)"
+    )
+    parser.add_argument(
+        "--sub-url", action="append", default=[], help="Deprecated. Use --subscriptions-file or --input-json"
+    )
+    parser.add_argument(
+        "--sub-name", default="日常高流量", help="Name of secondary airport proxy group (default: 日常高流量)"
+    )
+    parser.add_argument(
+        "--sub-strategy",
+        choices=["fallback", "url-test"],
+        default="fallback",
+        help="Selection strategy for the unified airport group: fallback (stable IP failover, default) or url-test (lowest latency)",
+    )
+    parser.add_argument(
+        "--sub-filter",
+        default="",
+        help="Optional regex filter to include only specific nodes from airport subscriptions",
+    )
+    parser.add_argument(
+        "--sub-exclude-filter",
+        default=DEFAULT_SUB_EXCLUDE_FILTER,
+        help="Regex exclude-filter to strip junk info/free nodes from airport subscriptions (pass empty string to disable)",
+    )
+    parser.add_argument(
+        "--sub-categories",
+        default="dev_downloads,gaming,media,social_media",
+        help="Comma-separated high-traffic rule bundles for extra subscriptions: dev_downloads,gaming,media,social_media,none (default: all 4)",
+    )
+    parser.add_argument(
+        "--allow-single-group",
+        action="store_true",
+        help="Select a single proxy group without extra subscriptions",
+    )
+    parser.add_argument(
+        "--extra-sub-rule",
+        action="append",
+        default=[],
+        help="Additional high-traffic rule routed to --sub-name (repeatable, e.g. DOMAIN-SUFFIX,example.com)",
+    )
+    parser.add_argument(
+        "--extra-sub-file",
+        type=Path,
+        help="File containing newline-separated rules to route to --sub-name (e.g. reviewed snapshot)",
+    )
+    parser.add_argument(
+        "--cn-geo-fallback",
+        action="store_true",
+        help="Opt-in safe CN fallback (GEOSITE,cn,DIRECT + GEOIP,CN,DIRECT,no-resolve + geosite:cn DoH) before MATCH,PROXY",
+    )
+    parser.add_argument(
+        "--template", type=Path, default=DEFAULT_TEMPLATE, help="Path to base Clash YAML template"
+    )
     parser.add_argument("--output", "-o", type=Path, help="Output path for generated Clash profile YAML")
     parser.add_argument("--no-apple-direct", action="store_true", help="Remove Apple/iCloud DIRECT rules")
     parser.add_argument("--no-docker-direct", action="store_true", help="Remove Docker CN DIRECT rules")
-    parser.add_argument("--no-remote-direct", action="store_true", help="Remove UURemote/ToDesk/AweSun DIRECT rules")
-    parser.add_argument("--no-tailscale-direct", action="store_true", help="Remove Tailscale direct & DNS fake-ip-filter rules")
-    parser.add_argument("--extra-direct", action="append", default=[], help="Additional Clash DIRECT rule (repeatable, e.g. from scan_split_routing.py)")
-    parser.add_argument("--extra-direct-file", type=Path, help="File containing newline-separated Clash DIRECT rules to merge")
-    parser.add_argument("--allow-non-routeguard", action="store_true", help="Warn instead of failing on RouteGuard constraints")
-    parser.add_argument("--skip-mihomo-test", action="store_true", help="Compatibility flag. Static generation is offline")
-    parser.add_argument("--check-only", action="store_true", help="Validate nodes and print sanitized JSON without writing output")
+    parser.add_argument(
+        "--no-remote-direct", action="store_true", help="Remove UURemote/ToDesk/AweSun DIRECT rules"
+    )
+    parser.add_argument(
+        "--no-tailscale-direct",
+        action="store_true",
+        help="Remove Tailscale direct & DNS fake-ip-filter rules",
+    )
+    parser.add_argument(
+        "--extra-direct",
+        action="append",
+        default=[],
+        help="Additional Clash DIRECT rule (repeatable, e.g. from scan_split_routing.py)",
+    )
+    parser.add_argument(
+        "--extra-direct-file", type=Path, help="File containing newline-separated Clash DIRECT rules to merge"
+    )
+    parser.add_argument(
+        "--allow-non-routeguard",
+        action="store_true",
+        help="Warn instead of failing on RouteGuard constraints",
+    )
+    parser.add_argument(
+        "--skip-mihomo-test", action="store_true", help="Compatibility flag. Static generation is offline"
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Validate nodes and print sanitized JSON without writing output",
+    )
     parser.add_argument("--input-json", help="Private JSON file or - for redirected stdin")
     parser.add_argument("--subscriptions-file", help="Private file with one HTTPS URL per line")
-    parser.add_argument("--require-subscription", action="store_true", help="Require an extra subscription group")
+    parser.add_argument(
+        "--require-subscription", action="store_true", help="Require an extra subscription group"
+    )
+    parser.add_argument("--extra-direct-sha256", help="SHA-256 of the reviewed DIRECT snapshot")
+    parser.add_argument("--extra-sub-sha256", help="SHA-256 of the reviewed group snapshot")
+    parser.add_argument(
+        "--approve-catalog-processes",
+        action="store_true",
+        help="Allow only reviewed bundled app paths in a pinned snapshot",
+    )
+    parser.add_argument(
+        "--test-mihomo",
+        action="store_true",
+        help="Require the installed signed core to accept the candidate before publication",
+    )
+    parser.add_argument("--preset", help="Private non-sensitive choices only")
     args = parser.parse_args()
+    if args.test_mihomo and (args.check_only or args.skip_mihomo_test):
+        raise Refusal("CONFLICTING_TEST_MODES", 2)
+    if args.allow_single_group and args.require_subscription:
+        raise Refusal("CONFLICTING_GROUP_MODES", 2)
+    settings = routing.load_preset(args.preset)
+    for key in settings.get("omit", []):
+        setattr(args, "no_" + key + "_direct", True)
+    if "categories" in settings:
+        if any(v.split("=", 1)[0] == "--sub-categories" for v in sys.argv[1:]):
+            raise Refusal("AMBIGUOUS_PRESET", 2)
+        args.sub_categories = ",".join(settings["categories"]) or "none"
+    if "strategy" in settings:
+        if any(v.split("=", 1)[0] == "--sub-strategy" for v in sys.argv[1:]):
+            raise Refusal("AMBIGUOUS_PRESET", 2)
+        args.sub_strategy = settings["strategy"]
     sub_urls = safety.input_bundle(args)
     checks.check_subscriptions(sub_urls)
     checks.names(args.front_name, args.landing_name, args.sub_name)
@@ -654,10 +853,10 @@ def main() -> int:
         raise Refusal("ONLY_BUNDLED_TEMPLATE")
     if not args.check_only and not args.output:
         raise Refusal("OUTPUT_REQUIRED", 2)
+    if sub_urls and args.allow_single_group:
+        raise Refusal("CONFLICTING_GROUP_MODES", 2)
     if not sub_urls and (args.require_subscription or args.extra_sub_rule or args.extra_sub_file):
         raise Refusal("SUBSCRIPTION_REQUIRED", 2)
-    if not sub_urls and not args.check_only and not args.allow_single_group:
-        raise Refusal("SELECT_SINGLE_GROUP_OR_SUBSCRIPTION", 2)
     nodes = []
     warnings = []
     errors = []
@@ -686,15 +885,26 @@ def main() -> int:
             (warnings if args.allow_non_routeguard else errors).append(f"[落地節點] {msg}")
 
         nodes.extend([front, landing])
-        # Keep landing first so PROXY defaults to the chained landing node,
-        # while also listing front so Clash Verge UI displays both nodes for visibility & latency tests.
-        group_members = [landing["name"], front["name"]]
-
+        # The front hop is never an alternative selection in the landing group.
+        group_members = [landing["name"]]
 
     protected = PROTECTED_HOME_IP_DOMAINS
-    direct = [checks.normalized_rule(r, "DIRECT", protected)
-              for r in (args.extra_direct or []) + rule_file(args.extra_direct_file)]
-    validated_extra_proc = []
+    if (
+        (args.extra_direct_file and args.extra_direct)
+        or (args.extra_sub_file and args.extra_sub_rule)
+        or args.approve_catalog_processes
+        and not args.extra_direct_file
+    ):
+        raise Refusal("AMBIGUOUS_SNAPSHOT_SCOPE", 2)
+    selected = routing.snapshot(args.extra_direct_file, args.extra_direct_sha256)
+    group_snapshot = routing.snapshot(args.extra_sub_file, args.extra_sub_sha256)
+    allowed = routing.catalog() if args.approve_catalog_processes else set()
+    validated_extra_proc = list(dict.fromkeys(rule for rule in selected if rule in allowed))
+    direct = [
+        checks.normalized_rule(r, "DIRECT", protected)
+        for r in (args.extra_direct or []) + selected
+        if r not in allowed
+    ]
     validated_extra_other = list(dict.fromkeys(direct))
     sub_name = args.sub_name
     chosen_sub_cats = []
@@ -710,23 +920,34 @@ def main() -> int:
             chosen_sub_cats.append(cat)
             raw.extend(SUB_CATEGORY_RULES[cat])
         raw.extend(args.extra_sub_rule or [])
-        raw.extend(rule_file(args.extra_sub_file))
+        raw.extend(group_snapshot)
         validated_sub_rules = list(dict.fromkeys(checks.normalized_rule(r, sub_name, protected) for r in raw))
 
     report = {
         "mode": "single-node" if args.single else "two-hop",
         "routeguardCompatible": not args.single and not errors and not warnings,
         "nodes": [sanitize_node_summary(n) for n in nodes],
-        "airportSub": {"enabled": bool(sub_urls), "providerCount": len(sub_urls),
-                       "categories": chosen_sub_cats, "rulesCount": len(validated_sub_rules)},
+        "airportSub": {
+            "enabled": bool(sub_urls),
+            "providerCount": len(sub_urls),
+            "categories": chosen_sub_cats,
+            "rulesCount": len(validated_sub_rules),
+        },
         "runtimeRouting": "UNKNOWN",
+        "profileLoaded": "UNKNOWN",
+        "staticFormat": "PASS",
+        "trafficVerified": "UNKNOWN",
+        "approvedProcessCount": len(validated_extra_proc),
         "mihomoValidation": "NOT_TESTED",
         "extraDirectCount": len(validated_extra_other),
         "warningCount": len(warnings),
     }
     if errors:
         raise Refusal("INCOMPATIBLE_NODE")
-    template_text = DEFAULT_TEMPLATE.read_text(encoding="utf-8")
+    template_raw = safety.read_bytes(DEFAULT_TEMPLATE, private=False)
+    if safety.digest(template_raw) != TEMPLATE_SHA256:
+        raise Refusal("BUNDLED_TEMPLATE_CHANGED")
+    template_text = template_raw.decode()
     if args.no_apple_direct:
         template_text = strip_optional_block(template_text, "APPLE")
     if args.no_docker_direct:
@@ -738,6 +959,9 @@ def main() -> int:
         for tag in ("TAILSCALE_DNS", "TAILSCALE_FAKEIP", "TAILSCALE_RULES"):
             template_text = strip_optional_block(template_text, tag)
     template_text = strip_optional_markers(template_text)
+    trusted_rules = routing.rule_rows(template_text)
+    front_block = "\n".join(f"  - {rule}" for rule in routing.protected_rows(protected))
+    template_text = template_text.replace("# __PRIORITY_RULES__", front_block)
 
     proxies_yaml = "\n".join(render_node_yaml(n) for n in nodes)
     members_yaml = "\n".join(f"      - {yaml_quote(m)}" for m in group_members)
@@ -756,10 +980,14 @@ def main() -> int:
 
     proc_block = ""
     if proc_to_insert:
-        proc_block = "  # --- 依本機軟體掃描新增之直連進程 ---\n" + "\n".join(f"  - {r}" for r in proc_to_insert)
+        proc_block = "  # --- 依本機軟體掃描新增之直連進程 ---\n" + "\n".join(
+            f"  - {r}" for r in proc_to_insert
+        )
     other_block = ""
     if other_to_insert:
-        other_block = "\n  # --- 依本機服務掃描新增之直連網域／IP ---\n" + "\n".join(f"  - {r}" for r in other_to_insert)
+        other_block = "\n  # --- 依本機服務掃描新增之直連網域／IP ---\n" + "\n".join(
+            f"  - {r}" for r in other_to_insert
+        )
 
     # Dynamic DNS nameserver-policy & fake-ip-filter additions (CF Tunnel / Steam / linux.do / geosite:cn)
     extra_ns_lines = []
@@ -778,29 +1006,35 @@ def main() -> int:
                 extra_ns_lines.append(f"    '{d}':")
                 extra_ns_lines.append(f"      - {yaml_quote(sub_doh)}")
     if args.cn_geo_fallback:
-        extra_ns_lines.extend([
-            "    'geosite:cn':",
-            "      - https://dns.alidns.com/dns-query#DIRECT",
-            "      - https://doh.pub/dns-query#DIRECT",
-        ])
+        extra_ns_lines.extend(
+            [
+                "    'geosite:cn':",
+                "      - https://dns.alidns.com/dns-query#DIRECT",
+                "      - https://doh.pub/dns-query#DIRECT",
+            ]
+        )
 
     extra_ns_block = "\n".join(extra_ns_lines)
     extra_fakeip_block = "\n".join(extra_fakeip_lines)
 
-    final_yaml = template_text.replace("# __PROXIES_BLOCK__", proxies_yaml).replace(
-        "      # __PROXY_GROUP_MEMBERS__", members_yaml
-    ).replace(
-        "# __PROXY_GROUP_MEMBERS__", members_yaml
+    final_yaml = (
+        template_text.replace("# __PROXIES_BLOCK__", proxies_yaml)
+        .replace("      # __PROXY_GROUP_MEMBERS__", members_yaml)
+        .replace("# __PROXY_GROUP_MEMBERS__", members_yaml)
     )
 
     if extra_ns_block:
         final_yaml = final_yaml.replace("# __EXTRA_NAMESERVER_POLICY__", extra_ns_block)
     else:
-        final_yaml = final_yaml.replace("# __EXTRA_NAMESERVER_POLICY__\n", "").replace("# __EXTRA_NAMESERVER_POLICY__", "")
+        final_yaml = final_yaml.replace("# __EXTRA_NAMESERVER_POLICY__\n", "").replace(
+            "# __EXTRA_NAMESERVER_POLICY__", ""
+        )
     if extra_fakeip_block:
         final_yaml = final_yaml.replace("# __EXTRA_FAKE_IP_FILTER__", extra_fakeip_block)
     else:
-        final_yaml = final_yaml.replace("# __EXTRA_FAKE_IP_FILTER__\n", "").replace("# __EXTRA_FAKE_IP_FILTER__", "")
+        final_yaml = final_yaml.replace("# __EXTRA_FAKE_IP_FILTER__\n", "").replace(
+            "# __EXTRA_FAKE_IP_FILTER__", ""
+        )
     # Clean empty nameserver-policy header if all optional blocks were disabled
     final_yaml = re.sub(r"(?m)^  nameserver-policy:\n(?=  fake-ip-filter:)", "", final_yaml)
 
@@ -810,33 +1044,37 @@ def main() -> int:
         for idx, u in enumerate(sub_urls, 1):
             pname = "airport-sub" if len(sub_urls) == 1 else f"airport-sub-{idx}"
             provider_names.append(pname)
-            prov_lines.extend([
-                f"  {pname}:",
-                "    type: http",
-                f"    url: {yaml_quote(u)}",
-                f"    path: ./providers/{pname}.yaml",
-                "    interval: 21600",
-                "    proxy: DIRECT",
-                "    size-limit: 1500000",
-                "    header:",
-                "      User-Agent:",
-                "        - Clash Verge/v2.4",
-            ])
+            prov_lines.extend(
+                [
+                    f"  {pname}:",
+                    "    type: http",
+                    f"    url: {yaml_quote(u)}",
+                    f"    path: ./providers/{pname}.yaml",
+                    "    interval: 21600",
+                    "    proxy: DIRECT",
+                    "    size-limit: 1500000",
+                    "    header:",
+                    "      User-Agent:",
+                    "        - Clash Verge/v2.4",
+                ]
+            )
             if args.sub_filter:
                 esc_flt = args.sub_filter.replace("'", "''")
                 prov_lines.append(f"    filter: '{esc_flt}'")
             if args.sub_exclude_filter:
                 esc_ex = args.sub_exclude_filter.replace("'", "''")
                 prov_lines.append(f"    exclude-filter: '{esc_ex}'")
-            prov_lines.extend([
-                "    health-check:",
-                "      enable: true",
-                "      url: https://cp.cloudflare.com/generate_204",
-                "      interval: 180",
-                "      timeout: 3000",
-                "      lazy: true",
-                "      expected-status: 204",
-            ])
+            prov_lines.extend(
+                [
+                    "    health-check:",
+                    "      enable: true",
+                    "      url: https://cp.cloudflare.com/generate_204",
+                    "      interval: 180",
+                    "      timeout: 3000",
+                    "      lazy: true",
+                    "      expected-status: 204",
+                ]
+            )
         providers_block = "\n".join(prov_lines) + "\n"
 
         # Single clean unified group supporting 1 or 2+ airports (no bloated child groups)
@@ -847,13 +1085,15 @@ def main() -> int:
         ]
         for pname in provider_names:
             sub_group_lines.append(f"      - {pname}")
-        sub_group_lines.extend([
-            "    url: https://cp.cloudflare.com/generate_204",
-            "    interval: 180" if args.sub_strategy == "fallback" else "    interval: 300",
-            "    timeout: 3000",
-            "    lazy: true",
-            "    expected-status: 204",
-        ])
+        sub_group_lines.extend(
+            [
+                "    url: https://cp.cloudflare.com/generate_204",
+                "    interval: 180" if args.sub_strategy == "fallback" else "    interval: 300",
+                "    timeout: 3000",
+                "    lazy: true",
+                "    expected-status: 204",
+            ]
+        )
         if args.sub_strategy == "fallback":
             sub_group_lines.append("    max-failed-times: 2")
         else:
@@ -863,19 +1103,17 @@ def main() -> int:
         sub_rules_block = ""
         if validated_sub_rules:
             sub_rules_block = (
-                f"\n  # ================= 5.5 高流量常用服務分流至普通機場（{sub_name}，替美區家寬省流量） =================\n"
+                f"\n  # ================= 5.5 高流量常用服務分流至普通機場（{sub_name}） =================\n"
                 + "\n".join(f"  - {r}" for r in validated_sub_rules)
             )
         final_yaml = (
-            final_yaml
-            .replace("# __PROXY_PROVIDERS_BLOCK__\n", providers_block)
+            final_yaml.replace("# __PROXY_PROVIDERS_BLOCK__\n", providers_block)
             .replace("# __SUB_PROXY_GROUPS_BLOCK__", sub_groups_block)
             .replace("# __SUB_PROXY_RULES_BLOCK__", sub_rules_block)
         )
     else:
         final_yaml = (
-            final_yaml
-            .replace("# __PROXY_PROVIDERS_BLOCK__\n", "")
+            final_yaml.replace("# __PROXY_PROVIDERS_BLOCK__\n", "")
             .replace("# __PROXY_PROVIDERS_BLOCK__", "")
             .replace("# __SUB_PROXY_GROUPS_BLOCK__\n", "")
             .replace("# __SUB_PROXY_GROUPS_BLOCK__", "")
@@ -884,29 +1122,43 @@ def main() -> int:
         )
 
     if args.cn_geo_fallback:
-        cn_geo_block = "\n".join([
-            "  # ================= 5.8 安全國內兜底（需 geosite.dat / Country.mmdb；no-resolve 防止外網 DNS 洩漏） =================",
-            "  - GEOSITE,cn,DIRECT",
-            "  - GEOIP,CN,DIRECT,no-resolve",
-        ])
+        cn_geo_block = "\n".join(
+            [
+                "  # ================= 5.8 安全國內兜底（需 geosite.dat / Country.mmdb；no-resolve 防止外網 DNS 洩漏） =================",
+                "  - GEOSITE,cn,DIRECT",
+                "  - GEOIP,CN,DIRECT,no-resolve",
+            ]
+        )
         final_yaml = final_yaml.replace("# __CN_GEO_FALLBACK_BLOCK__", cn_geo_block)
     else:
-        final_yaml = final_yaml.replace("# __CN_GEO_FALLBACK_BLOCK__\n", "").replace("# __CN_GEO_FALLBACK_BLOCK__", "")
+        final_yaml = final_yaml.replace("# __CN_GEO_FALLBACK_BLOCK__\n", "").replace(
+            "# __CN_GEO_FALLBACK_BLOCK__", ""
+        )
 
     if proc_block:
         final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__", proc_block)
     else:
-        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__\n", "").replace("# __EXTRA_DIRECT_PROCESS_RULES__", "")
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_PROCESS_RULES__\n", "").replace(
+            "# __EXTRA_DIRECT_PROCESS_RULES__", ""
+        )
     if other_block:
         final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__", other_block)
     else:
-        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__\n", "").replace("# __EXTRA_DIRECT_DOMAIN_RULES__", "")
-
+        final_yaml = final_yaml.replace("# __EXTRA_DIRECT_DOMAIN_RULES__\n", "").replace(
+            "# __EXTRA_DIRECT_DOMAIN_RULES__", ""
+        )
 
     if "# __" in final_yaml or "# [OPTIONAL:" in final_yaml:
         raise Refusal("UNRESOLVED_TEMPLATE_MARKER")
+    routing.check_order(
+        routing.rule_rows(final_yaml), protected, sub_name, trusted_rules, validated_extra_proc
+    )
+    if args.test_mihomo:
+        report["testedKernel"] = routing.kernel_test(final_yaml)
+        report["mihomoValidation"] = "PASS"
     if not args.check_only:
         safety.atomic_write(args.output, final_yaml)
+        report["profileSha256"] = safety.digest(final_yaml.encode())
     report["status"] = "STATIC_VALID"
     report["written"] = not args.check_only
     safety.emit(report)

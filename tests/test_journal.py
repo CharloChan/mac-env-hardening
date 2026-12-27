@@ -1,6 +1,6 @@
 """Interrupt any step without running real system commands."""
+
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -79,14 +79,14 @@ class Transaction(unittest.TestCase):
         self.now = 5000
 
     def plan(self):
-        self.review = journal.preview(self.p, self.spec, root=self.root, persist=True, now=lambda:self.now)
+        self.review = journal.preview(self.p, self.spec, root=self.root, persist=True, now=lambda: self.now)
         self.pid = self.review["plan_id"]
         return self.review
 
     def run_action(self, action="apply", token=None):
         if token is None and action != "verify":
             token = self.review["rollback_confirm" if action == "rollback" else "confirm"]
-        return journal.execute(self.p, self.pid, action, token, root=self.root, now=lambda:self.now)
+        return journal.execute(self.p, self.pid, action, token, root=self.root, now=lambda: self.now)
 
     def test_preview_no_writes(self):
         row = journal.preview(self.p, self.spec, root=self.root)
@@ -130,7 +130,7 @@ class Transaction(unittest.TestCase):
         self.assertEqual(self.run_action()["status"], "UNKNOWN")
         self.assertEqual(self.run_action()["writes"], 0)
         self.assertEqual(self.run_action("resume")["status"], "PASS")
-        self.assertEqual(self.p.calls.count(("proxy",False)), 1)
+        self.assertEqual(self.p.calls.count(("proxy", False)), 1)
         self.assertEqual(self.run_action("rollback")["reason"], "OWNERSHIP_UNCONFIRMED")
 
     def test_no_write_on_stale_plan(self):
@@ -153,7 +153,7 @@ class Transaction(unittest.TestCase):
         self.plan()
         self.p.mode = "uncertain"
         result = self.run_action()
-        self.assertEqual((result["status"], result["reason"]), ("FAIL","WRITE_FAILED"))
+        self.assertEqual((result["status"], result["reason"]), ("FAIL", "WRITE_FAILED"))
         self.assertEqual(len(self.p.calls), 2)
         self.assertEqual(self.run_action("verify")["status"], "UNKNOWN")
 
@@ -253,10 +253,12 @@ class Transaction(unittest.TestCase):
     def test_disk_full_after_effect(self):
         self.plan()
         save = journal.store
+
         def store(*args, **kwargs):
             if len(self.p.calls):
                 raise OSError(28, "disk full")
             return save(*args, **kwargs)
+
         with patch.object(journal, "store", store):
             self.assertEqual(self.run_action()["status"], "UNKNOWN")
         self.assertEqual(self.run_action("resume")["status"], "PASS")

@@ -1,6 +1,7 @@
 """Read-only checks. Response codes are stable. Raw system data never enters reports."""
+
 import ipaddress
-import json
+import stat
 import os
 import re
 import socket
@@ -24,9 +25,20 @@ def run(argv, timeout=8, stdin=None):
     if not os.path.isabs(argv[0]):
         raise safety.Refusal("ABSOLUTE_TOOL_REQUIRED")
     try:
-        r = subprocess.run(argv, input=stdin, capture_output=True, text=True, errors="replace",
-                           env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
-                                "LC_ALL": "C", "LANG": "C"}, timeout=timeout)
+        r = subprocess.run(
+            argv,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env={
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "HOME": str(Path.home()),
+                "LC_ALL": "C",
+                "LANG": "C",
+            },
+            timeout=timeout,
+        )
         return r.returncode, r.stdout, r.stderr
     except (OSError, subprocess.TimeoutExpired):
         return None, "", ""
@@ -48,21 +60,38 @@ def result(rows, required):
         raise safety.Refusal("UNEXPECTED_EVIDENCE", 2)
     failed = [k for k in required if values.get(k) == FAIL]
     unknown = [k for k in required if values.get(k) not in (PASS, FAIL)]
-    return {"status": FAIL if failed else UNKNOWN if unknown else PASS,
-            "checks": rows, "failed": failed, "unknown": unknown}
+    return {
+        "status": FAIL if failed else UNKNOWN if unknown else PASS,
+        "checks": rows,
+        "failed": failed,
+        "unknown": unknown,
+    }
+
+
+def process_list(runner=run):
+    """A truncated/permission-limited process list cannot authorize a move."""
+    rc, text, err = runner(["/bin/ps", "-axww", "-o", "pid=,comm="])
+    if rc != 0 or err.strip() or not text.strip() or "\ufffd" in text:
+        return None
+    processes = {}
+    for line in text.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not re.fullmatch(r"[0-9]{1,10}", parts[0]):
+            return None
+        pid = int(parts[0])
+        if pid in processes:
+            return None
+        processes[pid] = parts[1]
+    if processes.get(1) not in ("launchd", "/sbin/launchd"):
+        return None
+    return processes
 
 
 def process_state(runner=run):
-    rc, text, _ = runner(["/bin/ps", "-axo", "pid=,comm="])
-    hits = 0
-    if rc != 0 or not text.strip():
+    processes = process_list(runner)
+    if processes is None:
         return UNKNOWN, None
-    for line in text.splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) != 2 or not parts[0].isdigit():
-            return UNKNOWN, None
-        if int(parts[0]) != os.getpid() and PROCESS.search(parts[1]):
-            hits += 1
+    hits = sum(1 for pid, name in processes.items() if pid != os.getpid() and PROCESS.search(name))
     return (FAIL if hits else PASS), hits
 
 
@@ -83,8 +112,13 @@ def claude_checks(services, runner=run):
     rows = [check("process_idle", state, {PASS: "IDLE", FAIL: "ACTIVE", UNKNOWN: "PS_UNAVAILABLE"}[state])]
     for service in dict.fromkeys(services):
         status = service_state(service, runner)
-        rows.append(check("service_" + str(KNOWN_SERVICES.index(service)), status,
-                          {PASS: "NOT_FOUND", FAIL: "PRESENT", UNKNOWN: "LOOKUP_UNAVAILABLE"}[status]))
+        rows.append(
+            check(
+                "service_" + str(KNOWN_SERVICES.index(service)),
+                status,
+                {PASS: "NOT_FOUND", FAIL: "PRESENT", UNKNOWN: "LOOKUP_UNAVAILABLE"}[status],
+            )
+        )
     return rows
 
 
@@ -115,21 +149,38 @@ def dns_check(text, expected=None):
     return check("dns", PASS if match else FAIL, "RESOLVER_MATCH" if match else "RESOLVER_MISMATCH")
 
 
+def validate_guard_socket(parent, endpoint):
+    # Root guards the directory. RouteGuard chowns the control socket to its selected user.
+    if (
+        parent.st_uid != 0
+        or not stat.S_ISDIR(parent.st_mode)
+        or parent.st_mode & 0o022
+        or not stat.S_ISSOCK(endpoint.st_mode)
+        or endpoint.st_uid != os.getuid()
+        or stat.S_IMODE(endpoint.st_mode) != 0o600
+    ):
+        raise safety.Refusal("UNTRUSTED_GUARD_ENDPOINT")
+
+
+def guard_endpoint(path=GUARD_SOCKET):
+    with safety.parent_fd(path) as (fd, name):
+        validate_guard_socket(os.fstat(fd), os.stat(name, dir_fd=fd, follow_symlinks=False))
+
+
 def read_guard(path=GUARD_SOCKET):
-    if not path.is_socket():
-        return None
+    guard_endpoint(path)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(2.5)
         sock.connect(str(path))
         sock.sendall(b'{"action":"status"}\n')
         end = time.monotonic() + 3
         data = bytearray()
-        while b"\n" not in data and len(data) < 2 ** 20 and time.monotonic() < end:
+        while b"\n" not in data and len(data) < 2**20 and time.monotonic() < end:
             part = sock.recv(65536)
             if not part:
                 break
             data.extend(part)
-        if not data or len(data) >= 2 ** 20:
+        if not data or b"\n" not in data or len(data) >= 2**20:
             raise ValueError("GUARD_RESPONSE")
         state = safety.strict_json(bytes(data).split(b"\n")[0])
         if not isinstance(state, dict):
@@ -171,9 +222,24 @@ def local_timezone():
 
 def exit_checks(runner=run, timezone=None, expected_ip=None):
     """Opt-in egress query. A backup that returns only an IP cannot attest to a timezone."""
+
     def request(url):
-        return runner(["/usr/bin/curl", "-q", "-fsS", "--max-filesize", "65536",
-                       "--max-time", "7", "--proto", "=https", url], timeout=9)
+        return runner(
+            [
+                "/usr/bin/curl",
+                "-q",
+                "-fsS",
+                "--max-filesize",
+                "65536",
+                "--max-time",
+                "7",
+                "--proto",
+                "=https",
+                url,
+            ],
+            timeout=9,
+        )
+
     rc, raw, _ = request("https://ipinfo.io/json")
     data = {}
     if rc == 0:
@@ -192,15 +258,30 @@ def exit_checks(runner=run, timezone=None, expected_ip=None):
     except ValueError:
         ip = None
     match = ip and (not expected_ip or ip == ipaddress.ip_address(expected_ip))
-    rows = [check("egress", UNKNOWN if not ip else PASS if match else FAIL,
-                  "NO_VALID_IP" if not ip else "IP_MISMATCH" if not match else
-                  "IP_MATCH" if expected_ip else "IP_OBSERVED_ONLY")]
+    rows = [
+        check(
+            "egress",
+            UNKNOWN if not ip else PASS if match else FAIL,
+            "NO_VALID_IP"
+            if not ip
+            else "IP_MISMATCH"
+            if not match
+            else "IP_MATCH"
+            if expected_ip
+            else "IP_OBSERVED_ONLY",
+        )
+    ]
     zone = data.get("timezone")
     if not ip or not timezone or not isinstance(zone, str) or not re.fullmatch(r"[a-zA-Z0-9+_/-]+", zone):
         rows.append(check("timezone_match", UNKNOWN, "ZONE_UNAVAILABLE"))
     else:
-        rows.append(check("timezone_match", PASS if zone == timezone else FAIL,
-                          "ZONE_MATCH" if zone == timezone else "ZONE_MISMATCH"))
+        rows.append(
+            check(
+                "timezone_match",
+                PASS if zone == timezone else FAIL,
+                "ZONE_MATCH" if zone == timezone else "ZONE_MISMATCH",
+            )
+        )
     return rows
 
 

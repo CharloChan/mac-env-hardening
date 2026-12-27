@@ -1,4 +1,5 @@
 """Private, non-clobbering file IO and fixed-code errors for skill entry points."""
+
 import argparse
 import hashlib
 import json
@@ -18,10 +19,25 @@ class Refusal(ValueError):
         super().__init__(self.code)
 
 
+class _StoreOnce(argparse.Action):
+    """Prevent an extra flag or alias from replacing the reviewed target."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if self.dest in parser.assigned:
+            raise Refusal("DUPLICATE_OPTION", 2)
+        parser.assigned.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
 class Parser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
         kwargs["allow_abbrev"] = False
         super().__init__(*args, **kwargs)
+        self.register("action", None, _StoreOnce)
+
+    def parse_args(self, args=None, namespace=None):
+        self.assigned = set()
+        return super().parse_args(args, namespace)
 
     def error(self, message):
         # argparse's default error includes the offending argument, often a secret.
@@ -66,6 +82,7 @@ def unique_pairs(pairs):
 def strict_json(text):
     def bad_constant(_):
         raise Refusal("INVALID_NUMBER", 2)
+
     return json.loads(text, object_pairs_hook=unique_pairs, parse_constant=bad_constant)
 
 
@@ -164,8 +181,12 @@ def atomic_write(value, data, *, replace=False):
                 if parent.st_mode & 0o077:
                     raise Refusal("PRIVATE_DIRECTORY_REQUIRED")
                 original = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if not (stat.S_ISREG(original.st_mode) and original.st_nlink == 1 and
-                        original.st_uid == os.getuid() and not original.st_mode & 0o077):
+                if not (
+                    stat.S_ISREG(original.st_mode)
+                    and original.st_nlink == 1
+                    and original.st_uid == os.getuid()
+                    and not original.st_mode & 0o077
+                ):
                     raise Refusal("UNSAFE_REPLACEMENT")
                 os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
             else:

@@ -1,7 +1,7 @@
 """Read-only, bounded macOS preflight. No network requests or privilege prompts."""
+
 import os
 import re
-import stat
 from pathlib import Path
 
 import checks
@@ -45,12 +45,15 @@ def enrollment(runner):
 def guarded_status(reader=checks.read_guard):
     if reader is checks.read_guard:
         try:
-            st = checks.GUARD_SOCKET.lstat()
-            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != 0:
-                return None
+            checks.guard_endpoint()
         except FileNotFoundError:
-            for p in (GUARD_PLIST, Path.home() / "Applications/线路保护.app", Path("/Applications/线路保护.app"), Path("/Applications/RouteGuard.app"),
-                      checks.GUARD_SOCKET.parent):
+            for p in (
+                GUARD_PLIST,
+                Path.home() / "Applications/线路保护.app",
+                Path("/Applications/线路保护.app"),
+                Path("/Applications/RouteGuard.app"),
+                checks.GUARD_SOCKET.parent,
+            ):
                 try:
                     p.lstat()
                     return None
@@ -59,14 +62,18 @@ def guarded_status(reader=checks.read_guard):
                 except OSError:
                     return None
             return False
-        except OSError:
+        except (OSError, Refusal):
             return None
     try:
         state = reader()
         if not isinstance(state, dict) or "error" in state:
             return None
         if state.get("phase") == "PAUSED":
-            if state.get("networkReleased") is True and state.get("networkMaintenance") is False:
+            if (
+                state.get("networkReleased") is True
+                and "networkMaintenance" in state
+                and state["networkMaintenance"] in (False, None)
+            ):
                 return False
             return None
         return True if state.get("phase") else None
@@ -75,8 +82,10 @@ def guarded_status(reader=checks.read_guard):
 
 
 def local_context(runner):
-    values = [output(runner, ["/usr/sbin/sysctl", "-n", k])
-              for k in ("kern.boottime", "kern.waketime", "kern.osversion")]
+    values = [
+        output(runner, ["/usr/sbin/sysctl", "-n", k])
+        for k in ("kern.boottime", "kern.waketime", "kern.osversion")
+    ]
     if any(x is None for x in values):
         raise Refusal("BOOT_OR_WAKE_UNAVAILABLE")
     return journal.fingerprint([os.getuid(), *values])
@@ -99,11 +108,16 @@ def service(runner, ident):
     base = "show Setup:/Network/Service/" + ident
     name = field(sc(runner, base), "UserDefinedName")
     interface = field(sc(runner, base + "/Interface"), "DeviceName")
-    if (not name or name.startswith(("-", "*")) or not name.isprintable() or len(name) > 128
-            or not re.fullmatch(r"en[0-9]+", interface or "")):
+    if (
+        not name
+        or name.startswith(("-", "*"))
+        or not name.isprintable()
+        or len(name) > 128
+        or not re.fullmatch(r"en[0-9]+", interface or "")
+    ):
         raise Refusal("UNSUPPORTED_OR_UNKNOWN_SERVICE")
     raw = output(runner, ["/usr/sbin/networksetup", "-listallnetworkservices"])
-    if not raw or raw.splitlines().count(name) != 1:
+    if not raw or raw.splitlines().count(name) != 1 or any(ln == ("*" + name) for ln in raw.splitlines()):
         raise Refusal("SERVICE_DISABLED_OR_AMBIGUOUS")
     return {"id": ident, "name": name, "interface": interface}
 
