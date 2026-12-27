@@ -48,16 +48,6 @@ def audit(argv):
     return report(rows, required, args.mode)
 
 
-def claude(argv):
-    p = safety.Parser(description="Check process state and optionally a selected Keychain metadata item. No deletion.")
-    p.add_argument("--audit", action="store_true")
-    p.add_argument("--strict", action="store_true")
-    p.add_argument("--keychain-service", choices=checks.KNOWN_SERVICES, action="append", default=[])
-    args = p.parse_args(argv)
-    rows = checks.claude_checks(args.keychain_service)
-    return report(rows, [r["id"] for r in rows], "selected_prerequisites_only")
-
-
 def main():
     if len(sys.argv) < 2:
         raise safety.Refusal("COMMAND_REQUIRED", 2)
@@ -65,11 +55,11 @@ def main():
     if command == "audit":
         return audit(argv)
     if command == "claude":
-        return claude(argv)
-    if command == "system" and "--dry-run" in argv:
-        safety.emit({"status": "PREVIEW_ONLY", "writes": 0,
-                     "reason": "NO_APPROVED_SERVICE_OR_ROLLBACK_PLAN"})
-        return 0
+        import claude_data
+        return claude_data.main(argv)
+    if command == "system":
+        import system_ops
+        return system_ops.main(argv)
     if command in {"deps", "system"} and argv in (["--help"], ["-h"]):
         print("v2.5.1: automated replacement and system writes are paused. No changes made.")
         return 0
