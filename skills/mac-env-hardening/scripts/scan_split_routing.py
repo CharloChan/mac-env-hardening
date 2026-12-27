@@ -1,13 +1,30 @@
 #!/usr/bin/env python3
-"""Local split-routing inventory. Only explicitly selected sources are inspected.
-Browser scanning processes full URLs locally. Public reports contain counts by default.
+"""Read-only 3-dimension split-routing scanner for mac-env-hardening:
+  1. Static configs: /Applications, LaunchAgents/Daemons, CloudStorage, Cloud CLIs, Docker/dev mirrors
+  2. Historical footprints: ~/Library/HTTPStorages Bundle IDs, installed network CLIs, legacy proxy DIRECT rules, optional browser History/Bookmarks
+  3. Live network telemetry: active outbound processes (lsof) + Clash Mihomo UNIX socket (/connections)
+
+Safety & Privacy invariants:
+- Strictly read-only (unless --export-rules writes a plain rule list to the requested path).
+- NEVER prints API keys, tokens, passwords, cookies, subscription URLs, or proxy credentials.
+- Browser history & Clash live connections ONLY aggregate registrable domains (eTLD+1), process names,
+  and counts/bytes — NEVER reads or outputs URL paths, query strings, or page titles.
+- Zero sudo required; gracefully handles missing tools, inactive Clash, or macOS TCC PermissionError.
+
+Usage:
+  scan_split_routing.py [--scan-browser-history] [--days 60] [--json]
+  scan_split_routing.py [--scan-browser-history] --export-rules /tmp/extra-direct.txt [--include recommended,browser_cn,live_leaks|id1,id2,...]
 """
 
+import argparse
+import http.client
 import ipaddress
+import json
 import os
 import plistlib
 import re
-import stat
+import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -17,22 +34,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import safety
-import runtime_io
-import profile_checks
-
-
 # Built-in apps ALREADY covered by resources/clash-tun-cn-whitelist.yaml
 BUILTIN_DIRECT_APPS = [
     {"id": "wechat", "label": "微信 (WeChat)", "names": ["WeChat.app"]},
     {"id": "qq", "label": "QQ", "names": ["QQ.app"]},
     {"id": "dingtalk", "label": "釘釘 (DingTalk)", "names": ["DingTalk.app", "钉钉.app"]},
-    {
-        "id": "tencent_meeting",
-        "label": "騰訊會議 / VooV Meeting",
-        "names": ["TencentMeeting.app", "VooV Meeting.app"],
-    },
+    {"id": "tencent_meeting", "label": "騰訊會議 / VooV Meeting", "names": ["TencentMeeting.app", "VooV Meeting.app"]},
     {"id": "baidu_netdisk", "label": "百度網盤", "names": ["百度网盘.app", "BaiduNetdisk_mac.app"]},
     {"id": "quark_drive", "label": "夸克網盤", "names": ["QuarkCloudDrive.app"]},
     {"id": "jianying", "label": "剪映專業版", "names": ["VideoFusion-macOS.app", "JianyingPro.app"]},
@@ -366,19 +373,9 @@ MUST_PROXY_APPS = [
     {"id": "chatgpt", "label": "ChatGPT", "names": ["ChatGPT.app"], "routeguard_candidate": True},
     {"id": "codex", "label": "Codex", "names": ["Codex.app"], "routeguard_candidate": True},
     {"id": "cursor", "label": "Cursor", "names": ["Cursor.app"], "routeguard_candidate": True},
-    {
-        "id": "antigravity",
-        "label": "Antigravity",
-        "names": ["Antigravity.app"],
-        "routeguard_candidate": False,
-    },
+    {"id": "antigravity", "label": "Antigravity", "names": ["Antigravity.app"], "routeguard_candidate": False},
     {"id": "windsurf", "label": "Windsurf", "names": ["Windsurf.app"], "routeguard_candidate": True},
-    {
-        "id": "telegram",
-        "label": "Telegram",
-        "names": ["Telegram.app", "Telegram Lite.app"],
-        "routeguard_candidate": False,
-    },
+    {"id": "telegram", "label": "Telegram", "names": ["Telegram.app", "Telegram Lite.app"], "routeguard_candidate": False},
     {"id": "discord", "label": "Discord", "names": ["Discord.app"], "routeguard_candidate": False},
     {"id": "slack", "label": "Slack", "names": ["Slack.app"], "routeguard_candidate": False},
     {"id": "whatsapp", "label": "WhatsApp", "names": ["WhatsApp.app"], "routeguard_candidate": False},
@@ -389,63 +386,17 @@ MUST_PROXY_APPS = [
 
 # Well-known neutral/system/local apps to omit from the "unclassified" list to keep noise low
 NEUTRAL_IGNORE_APPS = {
-    "Safari.app",
-    "Google Chrome.app",
-    "Firefox.app",
-    "Microsoft Edge.app",
-    "Arc.app",
-    "Brave Browser.app",
-    "Clash Verge.app",
-    "Santa.app",
-    "线路保护.app",
-    "Claude Switch.app",
-    "Visual Studio Code.app",
-    "Xcode.app",
-    "iTerm.app",
-    "Ghostty.app",
-    "Warp.app",
-    "Alacritty.app",
-    "Raycast.app",
-    "Alfred 5.app",
-    "Obsidian.app",
-    "Blender.app",
-    "VLC.app",
-    "IINA.app",
-    "The Unarchiver.app",
-    "Keka.app",
-    "AppCleaner.app",
-    "Stats.app",
-    "MonitorControl.app",
-    "Rectangle.app",
-    "Magnet.app",
-    "CleanShot X.app",
-    "Shottr.app",
-    "Karabiner-Elements.app",
-    "1Password.app",
-    "Bitwarden.app",
-    "KeePassXC.app",
-    "Postman.app",
-    "TablePlus.app",
-    "DBeaver.app",
-    "GitHub Desktop.app",
-    "Sublime Text.app",
-    "Zed.app",
-    "Numbers.app",
-    "Pages.app",
-    "Keynote.app",
-    "GarageBand.app",
-    "iMovie.app",
-    "TestFlight.app",
-    "FlClash.app",
-    "Clash Party.app",
-    "Mihomo Party.app",
-    "Clash Nyanpasu.app",
-    "ClashX.app",
-    "ClashX Pro.app",
-    "Surge.app",
-    "Shadowrocket.app",
-    "V2RayU.app",
-    "v2rayN.app",
+    "Safari.app", "Google Chrome.app", "Firefox.app", "Microsoft Edge.app", "Arc.app", "Brave Browser.app",
+    "Clash Verge.app", "Santa.app", "线路保护.app", "Claude Switch.app",
+    "Visual Studio Code.app", "Xcode.app", "iTerm.app", "Ghostty.app", "Warp.app", "Alacritty.app",
+    "Raycast.app", "Alfred 5.app", "Obsidian.app", "Blender.app", "VLC.app", "IINA.app",
+    "The Unarchiver.app", "Keka.app", "AppCleaner.app", "Stats.app", "MonitorControl.app",
+    "Rectangle.app", "Magnet.app", "CleanShot X.app", "Shottr.app", "Karabiner-Elements.app",
+    "1Password.app", "Bitwarden.app", "KeePassXC.app", "Postman.app", "TablePlus.app",
+    "DBeaver.app", "GitHub Desktop.app", "Sublime Text.app", "Zed.app", "Numbers.app",
+    "Pages.app", "Keynote.app", "GarageBand.app", "iMovie.app", "TestFlight.app",
+    "FlClash.app", "Clash Party.app", "Mihomo Party.app", "Clash Nyanpasu.app",
+    "ClashX.app", "ClashX Pro.app", "Surge.app", "Shadowrocket.app", "V2RayU.app", "v2rayN.app",
 }
 
 # Known Chinese developer mirror domains
@@ -566,27 +517,9 @@ CLOUDSTORAGE_SIGNATURES = [
     ("googledrive", "Google Drive 雲端同步", "must_proxy", "維持走 PROXY（美區家寬），勿加直連。", []),
     ("dropbox", "Dropbox 雲端同步", "must_proxy", "維持走 PROXY，勿加直連。", []),
     ("onedrive", "OneDrive 雲端同步", "coexist_info", "預設走 PROXY；若使用世紀互聯國內版可自行加直連。", []),
-    (
-        "nutstore",
-        "堅果雲同步盤",
-        "recommended_direct",
-        "國內同步盤，建議補進 DIRECT。",
-        ["DOMAIN-SUFFIX,nutstore.net,DIRECT"],
-    ),
-    (
-        "aliyundrive",
-        "阿里雲盤掛載",
-        "recommended_direct",
-        "國內雲盤大流量，建議補進 DIRECT。",
-        ["DOMAIN-SUFFIX,aliyundrive.com,DIRECT", "DOMAIN-SUFFIX,alipan.com,DIRECT"],
-    ),
-    (
-        "alipan",
-        "阿里雲盤掛載",
-        "recommended_direct",
-        "國內雲盤大流量，建議補進 DIRECT。",
-        ["DOMAIN-SUFFIX,alipan.com,DIRECT"],
-    ),
+    ("nutstore", "堅果雲同步盤", "recommended_direct", "國內同步盤，建議補進 DIRECT。", ["DOMAIN-SUFFIX,nutstore.net,DIRECT"]),
+    ("aliyundrive", "阿里雲盤掛載", "recommended_direct", "國內雲盤大流量，建議補進 DIRECT。", ["DOMAIN-SUFFIX,aliyundrive.com,DIRECT", "DOMAIN-SUFFIX,alipan.com,DIRECT"]),
+    ("alipan", "阿里雲盤掛載", "recommended_direct", "國內雲盤大流量，建議補進 DIRECT。", ["DOMAIN-SUFFIX,alipan.com,DIRECT"]),
     ("baidu", "百度網盤掛載", "builtin_info", "模板已內建百度網盤直連規則。", []),
     ("quark", "夸克網盤掛載", "builtin_info", "模板已內建夸克網盤直連規則。", []),
 ]
@@ -596,21 +529,9 @@ CLOUD_CLI_PROBES = [
     (".aliyun", "阿里雲 CLI (aliyun)", "cn_cloud", "模板已涵蓋 aliyun.com / aliyuncs.com 直連。", []),
     (".tccli", "騰訊雲 CLI (tccli)", "cn_cloud", "模板已涵蓋 tencentcloudapi.com / qcloud.com 直連。", []),
     (".volc", "火山引擎 CLI (volc)", "cn_cloud", "模板已涵蓋 volces.com / volcengine* 直連。", []),
-    (
-        ".huaweicloud",
-        "華為雲 CLI (hcloud)",
-        "cn_cloud",
-        "建議確保華為雲 API 走直連。",
-        ["DOMAIN-SUFFIX,huaweicloud.com,DIRECT", "DOMAIN-SUFFIX,myhuaweicloud.com,DIRECT"],
-    ),
+    (".huaweicloud", "華為雲 CLI (hcloud)", "cn_cloud", "建議確保華為雲 API 走直連。", ["DOMAIN-SUFFIX,huaweicloud.com,DIRECT", "DOMAIN-SUFFIX,myhuaweicloud.com,DIRECT"]),
     (".aws", "AWS CLI", "overseas_cloud", "維持走 PROXY（海外雲端），切勿加入直連。", []),
-    (
-        ".config/gcloud",
-        "Google Cloud CLI (gcloud)",
-        "overseas_cloud",
-        "維持走 PROXY（美區出口），切勿加入直連。",
-        [],
-    ),
+    (".config/gcloud", "Google Cloud CLI (gcloud)", "overseas_cloud", "維持走 PROXY（美區出口），切勿加入直連。", []),
     (".config/gh", "GitHub CLI (gh)", "overseas_cloud", "維持走 PROXY。", []),
     (".wrangler", "Cloudflare Wrangler CLI", "overseas_cloud", "維持走 PROXY。", []),
     (".vercel", "Vercel CLI", "overseas_cloud", "維持走 PROXY。", []),
@@ -624,11 +545,7 @@ CN_BUNDLE_PREFIXES = [
     ("com.baidu.", "百度系應用", None),
     ("com.netease.", "網易系應用", None),
     ("com.kingsoft.", "金山 / WPS 系應用", ["DOMAIN-SUFFIX,wps.cn,DIRECT", "DOMAIN-SUFFIX,kdocs.cn,DIRECT"]),
-    (
-        "com.quark.",
-        "夸克系應用",
-        [r"PROCESS-PATH-REGEX,^/(Applications|Users/[^/]+/Applications)/Quark\.app/Contents/.+$,DIRECT"],
-    ),
+    ("com.quark.", "夸克系應用", [r"PROCESS-PATH-REGEX,^/(Applications|Users/[^/]+/Applications)/Quark\.app/Contents/.+$,DIRECT"]),
     ("com.lemon.", "剪映系應用", None),
     ("com.oray.", "貝銳 / 向日葵系應用", ["DOMAIN-SUFFIX,oray.com,DIRECT", "DOMAIN-SUFFIX,oray.net,DIRECT"]),
     ("com.youqu.", "ToDesk 系應用", None),
@@ -651,62 +568,22 @@ CN_BUNDLE_PREFIXES = [
 
 # Known network-active CLI tools to detect across ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, etc.
 NETWORK_CLI_SIGNATURES = {
-    "cloudflared": (
-        "Cloudflare Tunnel CLI",
-        "coexist",
-        "模板 TLS sniffer 已涵蓋 7844；若隧道不穩可按需將 argotunnel.com 加入 fake-ip-filter。",
-        [],
-    ),
-    "frpc": (
-        "FRP 內網穿透客戶端 (frpc)",
-        "coexist",
-        "若連線目標為國內伺服器，建議手動將該伺服器網域／IP 以 --extra-direct 設為直連。",
-        [],
-    ),
+    "cloudflared": ("Cloudflare Tunnel CLI", "coexist", "模板 TLS sniffer 已涵蓋 7844；若隧道不穩可按需將 argotunnel.com 加入 fake-ip-filter。", []),
+    "frpc": ("FRP 內網穿透客戶端 (frpc)", "coexist", "若連線目標為國內伺服器，建議手動將該伺服器網域／IP 以 --extra-direct 設為直連。", []),
     "frps": ("FRP 服務端 (frps)", "coexist", "請確認服務端口僅走預期網路。", []),
-    "tailscale": (
-        "Tailscale CLI",
-        "coexist",
-        "模板已放行 100.64.0.0/10；務必關閉 Use Tailscale DNS (tailscale set --accept-dns=false)。",
-        [],
-    ),
+    "tailscale": ("Tailscale CLI", "coexist", "模板已放行 100.64.0.0/10；務必關閉 Use Tailscale DNS (tailscale set --accept-dns=false)。", []),
     "ollama": ("Ollama 本地模型 CLI", "local", "本機 127.0.0.1 已自動直連，下載海外模型走 PROXY。", []),
-    "aria2c": (
-        "aria2 多執行緒下載工具",
-        "bandwidth_warn",
-        "大流量下載／BT 切勿誤走美國家寬，以免拖垮線路或觸發營運商風控。",
-        [],
-    ),
-    "rclone": (
-        "rclone 雲端同步 CLI",
-        "bandwidth_warn",
-        "大量備份同步時請依目標雲盤地區確認分流，避免家寬超額流量。",
-        [],
-    ),
+    "aria2c": ("aria2 多執行緒下載工具", "bandwidth_warn", "大流量下載／BT 切勿誤走美國家寬，以免拖垮線路或觸發營運商風控。", []),
+    "rclone": ("rclone 雲端同步 CLI", "bandwidth_warn", "大量備份同步時請依目標雲盤地區確認分流，避免家寬超額流量。", []),
     "syncthing": ("Syncthing P2P 同步", "coexist", "區網直連已放行；跨網同步注意流量走勢。", []),
     "aliyun": ("阿里雲 CLI", "cn_cli", "模板已內建 aliyun.com / aliyuncs.com 直連。", []),
     "ossutil": ("阿里雲 OSS CLI (ossutil)", "cn_cli", "模板已內建 aliyuncs.com 直連。", []),
     "tccli": ("騰訊雲 CLI", "cn_cli", "模板已內建 tencentcloudapi.com / qcloud.com 直連。", []),
     "coscli": ("騰訊雲 COS CLI (coscli)", "cn_cli", "模板已內建 myqcloud.com 直連。", []),
-    "obsutil": (
-        "華為雲 OBS CLI (obsutil)",
-        "cn_cli",
-        "建議確保華為雲 API 走直連。",
-        ["DOMAIN-SUFFIX,huaweicloud.com,DIRECT", "DOMAIN-SUFFIX,myhuaweicloud.com,DIRECT"],
-    ),
+    "obsutil": ("華為雲 OBS CLI (obsutil)", "cn_cli", "建議確保華為雲 API 走直連。", ["DOMAIN-SUFFIX,huaweicloud.com,DIRECT", "DOMAIN-SUFFIX,myhuaweicloud.com,DIRECT"]),
     "baidupcs-go": ("百度網盤 CLI", "cn_cli", "模板已內建百度網盤直連。", []),
-    "claude": (
-        "Claude Code CLI",
-        "must_proxy_rg",
-        "必須維持走 PROXY（美區家寬）；Stage 7 建議勾選進 RouteGuard 保護！",
-        [],
-    ),
-    "codex": (
-        "OpenAI Codex CLI",
-        "must_proxy_rg",
-        "必須維持走 PROXY（美區家寬）；Stage 7 建議勾選進 RouteGuard 保護！",
-        [],
-    ),
+    "claude": ("Claude Code CLI", "must_proxy_rg", "必須維持走 PROXY（美區家寬）；Stage 7 建議勾選進 RouteGuard 保護！", []),
+    "codex": ("OpenAI Codex CLI", "must_proxy_rg", "必須維持走 PROXY（美區家寬）；Stage 7 建議勾選進 RouteGuard 保護！", []),
     "gh": ("GitHub CLI", "must_proxy", "維持走 PROXY。", []),
     "wrangler": ("Cloudflare Wrangler CLI", "must_proxy", "維持走 PROXY。", []),
     "vercel": ("Vercel CLI", "must_proxy", "維持走 PROXY。", []),
@@ -714,70 +591,20 @@ NETWORK_CLI_SIGNATURES = {
 
 # Standard macOS background system daemons to suppress from lsof active outbound noise
 SYSTEM_LSOF_IGNORE = {
-    "mDNSRespo",
-    "rapportd",
-    "sharingd",
-    "identitys",
-    "apsd",
-    "trustd",
-    "nsurlses",
-    "replicato",
-    "cloudd",
-    "symptomsd",
-    "netbiosd",
-    "WiFiAgent",
-    "airportd",
-    "timed",
-    "configd",
-    "nesession",
-    "WeatherWi",
-    "ControlCe",
-    "UserEvent",
-    "launchd",
-    "verge-mih",
-    "Clash",
-    "santad",
-    "com.north",
-    "loginwind",
-    "SystemUIS",
+    "mDNSRespo", "rapportd", "sharingd", "identitys", "apsd", "trustd", "nsurlses",
+    "replicato", "cloudd", "symptomsd", "netbiosd", "WiFiAgent", "airportd", "timed",
+    "configd", "nesession", "WeatherWi", "ControlCe", "UserEvent", "launchd",
+    "verge-mih", "Clash", "santad", "com.north", "loginwind", "SystemUIS",
 }
 
 # Multi-part public suffixes for accurate eTLD+1 extraction (stdlib, zero deps)
 MULTI_PART_TLDS = {
-    "com.cn",
-    "net.cn",
-    "org.cn",
-    "gov.cn",
-    "edu.cn",
-    "ac.cn",
-    "mil.cn",
-    "com.hk",
-    "org.hk",
-    "edu.hk",
-    "gov.hk",
-    "net.hk",
-    "com.tw",
-    "org.tw",
-    "edu.tw",
-    "gov.tw",
-    "net.tw",
-    "co.jp",
-    "or.jp",
-    "ne.jp",
-    "ac.jp",
-    "go.jp",
-    "co.uk",
-    "org.uk",
-    "gov.uk",
-    "ac.uk",
-    "me.uk",
-    "com.au",
-    "net.au",
-    "org.au",
-    "com.sg",
-    "co.kr",
-    "com.br",
-    "com.mx",
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn", "mil.cn",
+    "com.hk", "org.hk", "edu.hk", "gov.hk", "net.hk",
+    "com.tw", "org.tw", "edu.tw", "gov.tw", "net.tw",
+    "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp",
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
+    "com.au", "net.au", "org.au", "com.sg", "co.kr", "com.br", "com.mx",
 }
 
 # Known Chinese non-.cn web services frequently visited in browsers
@@ -843,140 +670,45 @@ KNOWN_CN_WEB_SERVICES = {
 
 # Overseas / AI / global services that MUST NEVER be recommended for DIRECT
 OVERSEAS_MUST_PROXY_DOMAINS = {
-    "google.com",
-    "googleapis.com",
-    "googleusercontent.com",
-    "gstatic.com",
-    "youtube.com",
-    "youtu.be",
-    "gmail.com",
-    "claude.ai",
-    "anthropic.com",
-    "openai.com",
-    "chatgpt.com",
-    "oaistatic.com",
-    "oaiusercontent.com",
-    "github.com",
-    "githubusercontent.com",
-    "github.io",
-    "gitlab.com",
-    "facebook.com",
-    "instagram.com",
-    "threads.net",
-    "threads.com",
-    "whatsapp.com",
-    "meta.com",
-    "fbcdn.net",
-    "x.com",
-    "twitter.com",
-    "twimg.com",
-    "t.co",
-    "reddit.com",
-    "redd.it",
-    "discord.com",
-    "discordapp.com",
-    "telegram.org",
-    "t.me",
-    "slack.com",
-    "notion.so",
-    "notion.site",
-    "figma.com",
-    "canva.com",
-    "linear.app",
-    "vercel.com",
-    "vercel.app",
-    "cloudflare.com",
-    "workers.dev",
-    "pages.dev",
-    "netlify.app",
-    "supabase.com",
-    "supabase.co",
-    "cursor.com",
-    "cursor.sh",
-    "windsurf.com",
-    "codeium.com",
-    "huggingface.co",
-    "replicate.com",
-    "midjourney.com",
-    "perplexity.ai",
-    "poe.com",
-    "grok.com",
-    "x.ai",
-    "deepseek-overseas.invalid",
-    "netflix.com",
-    "spotify.com",
-    "twitch.tv",
-    "vimeo.com",
-    "pinterest.com",
-    "tiktok.com",
-    "amazon.com",
-    "aws.amazon.com",
-    "apple.com",
-    "icloud.com",
-    "microsoft.com",
-    "live.com",
-    "office.com",
-    "linkedin.com",
-    "medium.com",
-    "substack.com",
-    "wikipedia.org",
-    "wikimedia.org",
-    "archive.org",
-    "stackoverflow.com",
-    "stackexchange.com",
-    "npmjs.com",
-    "npmjs.org",
-    "pypi.org",
-    "brew.sh",
-    "docker.com",
-    "tailscale.com",
-    "stripe.com",
-    "paypal.com",
-    "wise.com",
-    "zoom.us",
-    "dropbox.com",
-    "box.com",
-    "ipinfo.io",
-    "iplark.com",
-    "whoer.net",
-    "browserleaks.com",
-    "ipleak.net",
-    "test-ipv6.com",
-    "steamcommunity.com",
-    "steampowered.com",
-    "epicgames.com",
-    "blizzard.com",
-    "roblox.com",
-    "higgsfield.ai",
-    "runwayml.com",
-    "elevenlabs.io",
-    "suno.com",
-    "klingai.com",
+    "google.com", "googleapis.com", "googleusercontent.com", "gstatic.com", "youtube.com", "youtu.be", "gmail.com",
+    "claude.ai", "anthropic.com", "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "github.com", "githubusercontent.com", "github.io", "gitlab.com",
+    "facebook.com", "instagram.com", "threads.net", "threads.com", "whatsapp.com", "meta.com", "fbcdn.net",
+    "x.com", "twitter.com", "twimg.com", "t.co",
+    "reddit.com", "redd.it", "discord.com", "discordapp.com", "telegram.org", "t.me", "slack.com",
+    "notion.so", "notion.site", "figma.com", "canva.com", "linear.app", "vercel.com", "vercel.app",
+    "cloudflare.com", "workers.dev", "pages.dev", "netlify.app", "supabase.com", "supabase.co",
+    "cursor.com", "cursor.sh", "windsurf.com", "codeium.com", "huggingface.co", "replicate.com",
+    "midjourney.com", "perplexity.ai", "poe.com", "grok.com", "x.ai", "deepseek-overseas.invalid",
+    "netflix.com", "spotify.com", "twitch.tv", "vimeo.com", "pinterest.com", "tiktok.com",
+    "amazon.com", "aws.amazon.com", "apple.com", "icloud.com", "microsoft.com", "live.com", "office.com",
+    "linkedin.com", "medium.com", "substack.com", "wikipedia.org", "wikimedia.org", "archive.org",
+    "stackoverflow.com", "stackexchange.com", "npmjs.com", "npmjs.org", "pypi.org", "brew.sh", "docker.com",
+    "tailscale.com", "stripe.com", "paypal.com", "wise.com", "zoom.us", "dropbox.com", "box.com",
+    "ipinfo.io", "iplark.com", "whoer.net", "browserleaks.com", "ipleak.net", "test-ipv6.com",
+    "steamcommunity.com", "steampowered.com", "epicgames.com", "blizzard.com", "roblox.com",
+    "higgsfield.ai", "runwayml.com", "elevenlabs.io", "suno.com", "klingai.com",
 }
 
 
 def extract_etld1(host: str):
-    """Approximate the registrable domain using the bundled suffix list, filtering out IPs/localhost/internal names."""
+    """Extract lowercase registrable domain (eTLD+1), filtering out IPs/localhost/internal names."""
     if not host:
         return None
     h = host.strip().lower().rstrip(".")
-    if not h or "." not in h or h.endswith((".local", ".lan", ".internal")):
+    if not h or "." not in h or h.endswith(".local") or h.endswith(".lan") or h.endswith(".internal"):
         return None
     try:
         ipaddress.ip_address(h.strip("[]"))
         return None
     except ValueError:
         pass
-    try:
-        profile_checks.hostname(h)
-    except safety.Refusal:
-        return None
     parts = [p for p in h.split(".") if p]
     if len(parts) < 2:
         return None
     last2 = ".".join(parts[-2:])
-    if last2 in MULTI_PART_TLDS or last2 in {"github.io", "pages.dev", "appspot.com", "cloudfront.net"}:
-        return ".".join(parts[-3:]) if len(parts) >= 3 else None
+    if last2 in MULTI_PART_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
     return last2
 
 
@@ -986,7 +718,7 @@ def parse_template_domain_coverage(template_path):
     direct_suffixes = set()
     if not template_path or not Path(template_path).is_file():
         return direct_domains, direct_suffixes
-    for ln in safety.read_text(template_path, limit=8 * 1024 * 1024, private=False).splitlines():
+    for ln in Path(template_path).read_text(encoding="utf-8", errors="ignore").splitlines():
         s = ln.strip()
         if not s.startswith("- "):
             continue
@@ -1015,28 +747,13 @@ def is_domain_covered(domain: str, direct_domains: set, direct_suffixes: set) ->
     return False
 
 
-def directory_entries(directory):
-    # Enumerate names through a verified directory descriptor. Never follow a directory alias.
-    with safety.parent_fd(directory / ".inventory") as (fd, _):
-        return [directory / filename for filename in sorted(os.listdir(fd))]
-
-
-def gap(gaps, scope):
-    if gaps is not None:
-        gaps.add(scope)
-
-
-def discover_browser_sources(override_history_paths=None, history=True, bookmarks=False):
+def discover_browser_sources(override_history_paths=None):
     """Return list of (browser_name, kind ['chromium_history'|'chromium_bookmarks'|'safari_history'], Path)."""
     if override_history_paths:
         out = []
         for raw in override_history_paths:
             p = Path(raw).expanduser()
-            kind = (
-                "chromium_bookmarks"
-                if p.name.lower() == "bookmarks"
-                else ("safari_history" if p.suffix == ".db" else "chromium_history")
-            )
+            kind = "chromium_bookmarks" if p.name.lower() == "bookmarks" else ("safari_history" if p.suffix == ".db" else "chromium_history")
             out.append(("Custom", kind, p))
         return out
 
@@ -1053,29 +770,27 @@ def discover_browser_sources(override_history_paths=None, history=True, bookmark
         try:
             if not root.is_dir():
                 continue
-            entries = directory_entries(root)
-        except OSError:
+            entries = list(root.iterdir())
+        except PermissionError:
             sources.append((bname, "tcc_blocked_dir", root))
             continue
         for prof in entries:
-            if prof.is_symlink() or not prof.is_dir():
-                if prof.is_symlink() and (prof.name == "Default" or prof.name.startswith("Profile ")):
-                    sources.append((bname, "tcc_blocked_dir", prof))
+            if not prof.is_dir():
                 continue
             if prof.name == "Default" or prof.name.startswith("Profile "):
                 hist = prof / "History"
                 bm = prof / "Bookmarks"
                 try:
-                    if history and hist.is_file():
+                    if hist.is_file():
                         sources.append((f"{bname} ({prof.name})", "chromium_history", hist))
-                    if bookmarks and bm.is_file():
+                    if bm.is_file():
                         sources.append((f"{bname} ({prof.name})", "chromium_bookmarks", bm))
                 except PermissionError:
                     sources.append((f"{bname} ({prof.name})", "tcc_blocked_dir", prof))
 
     safari_hist = home / "Library/Safari/History.db"
     try:
-        if history and safari_hist.is_file():
+        if safari_hist.is_file():
             sources.append(("Safari", "safari_history", safari_hist))
     except PermissionError:
         sources.append(("Safari", "tcc_blocked_dir", safari_hist))
@@ -1083,62 +798,10 @@ def discover_browser_sources(override_history_paths=None, history=True, bookmark
     return sources
 
 
-def history_signature(path):
-    """Verify a stable local snapshot including WAL creation and checkpoint races."""
-    result = {}
-    with safety.parent_fd(path) as (fd, name):
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            try:
-                meta = os.stat(name + suffix, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                if not suffix:
-                    raise
-                continue
-            if (
-                not stat.S_ISREG(meta.st_mode)
-                or meta.st_uid != os.getuid()
-                or meta.st_nlink != 1
-                or meta.st_size > 1024**3
-                or suffix == "-journal"
-                and meta.st_size
-            ):
-                raise safety.Refusal("UNSTABLE_HISTORY_SOURCE")
-            result[suffix] = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
-    return result
-
-
-def copy_history_part(source, dest):
-    with safety.parent_fd(source) as (fd, name):
-        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(file, "rb") as handle:
-            st = os.fstat(file)
-            if st.st_uid != os.getuid() or not stat.S_ISREG(st.st_mode) or st.st_size > 1024**3:
-                raise safety.Refusal("UNSAFE_HISTORY_SOURCE")
-            with os.fdopen(
-                os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb"
-            ) as target:
-                left = st.st_size
-                while left:
-                    block = handle.read(min(left, 2**20))
-                    if not block:
-                        raise safety.Refusal("INCOMPLETE_HISTORY_COPY")
-                    target.write(block)
-                    left -= len(block)
-            after = os.fstat(file)
-            if (st.st_size, st.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                raise safety.Refusal("SOURCE_BUSY")
-
-
-def scan_browser_history(
-    days: int = 60, template_path=None, override_history_paths=None, history=True, bookmarks=False
-):
-    """Read chosen sources locally, aggregating approximate domains and counts."""
+def scan_browser_history(days: int = 60, template_path=None, override_history_paths=None):
+    """Privacy-safe local browser history & bookmarks domain aggregator (eTLD+1 + counts only)."""
     direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
-    if not 1 <= days <= 3650:
-        raise safety.Refusal("INVALID_TIME_RANGE", 2)
-    sources = discover_browser_sources(override_history_paths, history, bookmarks)
-    seen_files = set()
-    failures = 0
+    sources = discover_browser_sources(override_history_paths)
 
     domain_visits = defaultdict(int)
     domain_bookmarks = defaultdict(int)
@@ -1154,82 +817,62 @@ def scan_browser_history(
     with tempfile.TemporaryDirectory(prefix="mac-hardening-hist-") as tmpdir:
         os.chmod(tmpdir, 0o700)
         for idx, (label, kind, path) in enumerate(sources):
-            if kind == "chromium_bookmarks" and not bookmarks or kind.endswith("_history") and not history:
-                failures += 1
-                continue
             if kind == "tcc_blocked_dir":
-                tcc_blocked.append({"browser": label})
+                tcc_blocked.append({"browser": label, "path": str(path)})
                 continue
             try:
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError("source unavailable")
-                metadata = path.lstat()
-                file_identity = (metadata.st_dev, metadata.st_ino)
-                if file_identity in seen_files or metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
-                    raise safety.Refusal("DUPLICATE_OR_UNSAFE_SOURCE")
-                seen_files.add(file_identity)
-                partial = defaultdict(int)
                 if kind == "chromium_bookmarks":
-                    data = safety.strict_json(safety.read_bytes(path, 32 * 1024 * 1024, private=False))
-                    if not isinstance(data, dict) or not isinstance(data.get("roots"), dict):
-                        raise safety.Refusal("INVALID_BOOKMARKS")
-
-                    def walk_bm(node, counts):
+                    data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+                    def walk_bm(node):
                         if isinstance(node, dict):
                             if node.get("type") == "url" and node.get("url"):
                                 host = urllib.parse.urlparse(node["url"]).hostname
                                 dom = extract_etld1(host)
                                 if dom:
-                                    counts[dom] += 1
+                                    domain_bookmarks[dom] += 1
                             for child in node.get("children") or []:
-                                walk_bm(child, counts)
-
+                                walk_bm(child)
                     for root_val in (data.get("roots") or {}).values():
-                        walk_bm(root_val, partial)
-                    for domain, count in partial.items():
-                        domain_bookmarks[domain] += count
+                        walk_bm(root_val)
                     scanned_sources.append(f"{label} [Bookmarks]")
                 elif kind in ("chromium_history", "safari_history"):
                     tmp_db = Path(tmpdir) / f"hist_{idx}.sqlite"
-                    before = history_signature(path)
-                    for ext in ("", "-wal", "-shm"):
-                        if ext in before:
-                            copy_history_part(Path(str(path) + ext), Path(str(tmp_db) + ext))
-                    if before != history_signature(path):
-                        raise safety.Refusal("SOURCE_BUSY")
-                    conn = sqlite3.connect(tmp_db.resolve().as_uri() + "?mode=ro", uri=True)
+                    shutil.copy2(path, tmp_db)
+                    # Also copy WAL/SHM if present so recent writes are visible
+                    for ext in ("-wal", "-shm"):
+                        side = Path(str(path) + ext)
+                        if side.is_file():
+                            try:
+                                shutil.copy2(side, Path(str(tmp_db) + ext))
+                            except Exception:
+                                pass
+                    conn = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
                     try:
-                        conn.execute("PRAGMA temp_store=MEMORY")
-                        conn.execute("PRAGMA query_only=ON")
-                        conn.execute("PRAGMA trusted_schema=OFF")
                         cur = conn.cursor()
                         if kind == "chromium_history":
                             rows = cur.execute(
-                                "SELECT u.url, COUNT(*) FROM visits v JOIN urls u ON v.url=u.id "
-                                "WHERE v.visit_time>=? AND v.visit_time<? GROUP BY u.id, u.url",
-                                (chrome_cutoff_us, int((now_unix + 11644473600) * 1e6)),
-                            )
+                                "SELECT url, visit_count FROM urls WHERE last_visit_time >= ? AND visit_count > 0",
+                                (chrome_cutoff_us,),
+                            ).fetchall()
                         else:
                             rows = cur.execute(
                                 "SELECT hi.url, COUNT(hv.id) FROM history_items hi "
                                 "JOIN history_visits hv ON hi.id = hv.history_item "
-                                "WHERE hv.visit_time >= ? AND hv.visit_time < ? GROUP BY hi.id",
-                                (safari_cutoff_sec, now_unix - 978307200),
-                            )
+                                "WHERE hv.visit_time >= ? GROUP BY hi.id",
+                                (safari_cutoff_sec,),
+                            ).fetchall()
                         for url, cnt in rows:
                             host = urllib.parse.urlparse(url or "").hostname
                             dom = extract_etld1(host)
                             if dom:
-                                partial[dom] += int(cnt or 1)
+                                domain_visits[dom] += int(cnt or 1)
                     finally:
                         conn.close()
-                    for domain, count in partial.items():
-                        domain_visits[domain] += count
                     scanned_sources.append(f"{label} [History]")
             except PermissionError:
-                tcc_blocked.append({"browser": label})
+                tcc_blocked.append({"browser": label, "path": str(path)})
             except Exception:
-                failures += 1
+                # Ignore malformed/locked non-permission read failures cleanly
                 continue
 
     all_doms = set(domain_visits.keys()) | set(domain_bookmarks.keys())
@@ -1252,27 +895,23 @@ def scan_browser_history(
         is_cn_tld = dom.endswith(".cn")
         cn_label = KNOWN_CN_WEB_SERVICES.get(dom)
         if is_cn_tld or cn_label:
-            recommended_cn.append(
-                {
-                    "id": f"web_{dom.replace('.', '_')}",
-                    "domain": dom,
-                    "label": cn_label or f"中國大陸 .cn 常用網站 ({dom})",
-                    "visits": visits,
-                    "bookmarks": bms,
-                    "score": score,
-                    "rule": f"DOMAIN-SUFFIX,{dom},DIRECT",
-                }
-            )
+            recommended_cn.append({
+                "id": f"web_{dom.replace('.', '_')}",
+                "domain": dom,
+                "label": cn_label or f"中國大陸 .cn 常用網站 ({dom})",
+                "visits": visits,
+                "bookmarks": bms,
+                "score": score,
+                "rule": f"DOMAIN-SUFFIX,{dom},DIRECT",
+            })
         elif visits >= 5 or bms >= 2:
-            unclassified_frequent.append(
-                {
-                    "domain": dom,
-                    "visits": visits,
-                    "bookmarks": bms,
-                    "score": score,
-                    "candidateRule": f"DOMAIN-SUFFIX,{dom},DIRECT",
-                }
-            )
+            unclassified_frequent.append({
+                "domain": dom,
+                "visits": visits,
+                "bookmarks": bms,
+                "score": score,
+                "candidateRule": f"DOMAIN-SUFFIX,{dom},DIRECT",
+            })
 
     recommended_cn.sort(key=lambda x: (-x["score"], x["domain"]))
     unclassified_frequent.sort(key=lambda x: (-x["score"], x["domain"]))
@@ -1280,7 +919,6 @@ def scan_browser_history(
     return {
         "enabled": True,
         "daysWindow": days,
-        "incompleteSources": failures + len(tcc_blocked),
         "scannedSources": scanned_sources,
         "tccBlocked": tcc_blocked,
         "alreadyCoveredByTemplateCount": already_covered_count,
@@ -1289,35 +927,30 @@ def scan_browser_history(
     }
 
 
-def discover_installed_apps(extra_dirs=None, gaps=None):
+def discover_installed_apps(extra_dirs=None):
     """Return dict mapping app bundle filename (e.g. 'Feishu.app') -> full path."""
     dirs = [Path("/Applications"), Path.home() / "Applications"]
     if extra_dirs:
         dirs = [Path(d).expanduser() for d in extra_dirs]
     found = {}
     for d in dirs:
+        if not d.is_dir():
+            continue
         try:
-            if not d.is_dir():
-                if extra_dirs:
-                    gap(gaps, "apps")
-                continue
-            entries = directory_entries(d)
-        except OSError:
-            gap(gaps, "apps")
+            entries = sorted(d.iterdir())
+        except PermissionError:
             continue
         for entry in entries:
-            if entry.is_symlink():
-                continue
             if entry.name.endswith(".app") and entry.is_dir():
                 found.setdefault(entry.name, str(entry))
             elif entry.is_dir() and not entry.name.startswith(".") and not entry.name.endswith(".app"):
                 # One level deep (e.g. /Applications/Utilities or vendor subfolders)
                 try:
-                    for sub in directory_entries(entry):
-                        if not sub.is_symlink() and sub.name.endswith(".app") and sub.is_dir():
+                    for sub in sorted(entry.iterdir()):
+                        if sub.name.endswith(".app") and sub.is_dir():
                             found.setdefault(sub.name, str(sub))
-                except OSError:
-                    gap(gaps, "apps")
+                except PermissionError:
+                    pass
     return found
 
 
@@ -1326,126 +959,77 @@ def is_apple_first_party(app_path: str) -> bool:
     if not info_plist.is_file():
         return False
     try:
-        data = plistlib.loads(safety.read_bytes(info_plist, private=False))
+        data = plistlib.loads(info_plist.read_bytes())
         bid = str(data.get("CFBundleIdentifier") or "")
         return bid.startswith("com.apple.")
     except Exception:
         return False
 
 
-def detect_dev_mirrors(include_shell=False, include_dev=True, gaps=None):
+def detect_dev_mirrors():
     """Read-only scan of package manager, Docker/OrbStack, Maven/Gradle/Conda, and SSH configs for CN mirror/host domains (NEVER exposes tokens)."""
     home = Path.home()
-    config_files = (
-        [
-            home / ".npmrc",
-            home / ".yarnrc",
-            home / ".yarnrc.yml",
-            home / ".pip" / "pip.conf",
-            home / ".config" / "pip" / "pip.conf",
-            home / ".config" / "uv" / "uv.toml",
-            home / ".condarc",
-            home / ".cargo" / "config.toml",
-            home / ".cargo" / "config",
-            home / ".gemrc",
-            home / ".m2" / "settings.xml",
-            home / ".gradle" / "init.gradle",
-            home / ".docker" / "daemon.json",
-            home / ".orbstack" / "config" / "docker.json",
-        ]
-        if include_dev
-        else []
-    )
-    if include_shell:
-        config_files.extend([home / ".ssh/config", home / ".zshrc", home / ".zprofile"])
+    config_files = [
+        home / ".npmrc",
+        home / ".yarnrc",
+        home / ".yarnrc.yml",
+        home / ".pip" / "pip.conf",
+        home / ".config" / "pip" / "pip.conf",
+        home / ".config" / "uv" / "uv.toml",
+        home / ".condarc",
+        home / ".cargo" / "config.toml",
+        home / ".cargo" / "config",
+        home / ".gemrc",
+        home / ".m2" / "settings.xml",
+        home / ".gradle" / "init.gradle",
+        home / ".docker" / "daemon.json",
+        home / ".orbstack" / "config" / "docker.json",
+        home / ".ssh" / "config",
+        home / ".zshrc",
+        home / ".zprofile",
+    ]
     hits = {}
     for cf in config_files:
         try:
             if not cf.is_file():
                 continue
-            text = safety.read_text(cf, limit=2**20, private=False)
-        except (OSError, ValueError):
-            gap(
-                gaps,
-                "shell"
-                if cf.name in {"config", ".zshrc", ".zprofile"} and cf.parent.name != ".cargo"
-                else "dev",
-            )
+            text = cf.read_text(encoding="utf-8", errors="ignore")
+        except (PermissionError, OSError):
             continue
         for dom, (label, rule) in CN_MIRROR_DOMAINS.items():
-            if re.search(r"(?<![A-Za-z0-9-])" + re.escape(dom) + r"(?![A-Za-z0-9.-])", text, re.I):
-                hits.setdefault(
-                    rule,
-                    {
-                        "id": f"mirror_{dom.replace('.', '_')}",
-                        "label": label,
-                        "domain": dom,
-                        "source": str(cf),
-                        "rule": rule,
-                    },
-                )
+            if dom in text:
+                hits.setdefault(rule, {"id": f"mirror_{dom.replace('.', '_')}", "label": label, "domain": dom, "source": str(cf), "rule": rule})
         # Also parse custom registry-mirrors URLs in Docker/OrbStack daemon.json
         if cf.name == "docker.json" or cf.name == "daemon.json":
             try:
-                dj = safety.strict_json(text)
+                dj = json.loads(text)
                 for murl in dj.get("registry-mirrors") or []:
                     host = urllib.parse.urlparse(str(murl)).hostname
                     etld = extract_etld1(host)
                     if etld and etld not in OVERSEAS_MUST_PROXY_DOMAINS:
                         rule = f"DOMAIN-SUFFIX,{etld},DIRECT"
-                        hits.setdefault(
-                            rule,
-                            {
-                                "id": f"docker_mirror_{etld.replace('.', '_')}",
-                                "label": f"Docker 國內鏡像源 ({etld})",
-                                "domain": etld,
-                                "source": str(cf),
-                                "rule": rule,
-                            },
-                        )
-            except (ValueError, TypeError, AttributeError):
-                gap(gaps, "dev")
-    if not include_dev:
-        return list(hits.values())
+                        hits.setdefault(rule, {"id": f"docker_mirror_{etld.replace('.', '_')}", "label": f"Docker 國內鏡像源 ({etld})", "domain": etld, "source": str(cf), "rule": rule})
+            except Exception:
+                pass
     # Also check common mirror env vars safely (never print env values, only matched mirror domain)
-    for env_key in (
-        "GOPROXY",
-        "PUB_HOSTED_URL",
-        "FLUTTER_STORAGE_BASE_URL",
-        "HOMEBREW_API_DOMAIN",
-        "HOMEBREW_BOTTLE_DOMAIN",
-        "RUSTUP_DIST_SERVER",
-    ):
+    for env_key in ("GOPROXY", "PUB_HOSTED_URL", "FLUTTER_STORAGE_BASE_URL", "HOMEBREW_API_DOMAIN", "HOMEBREW_BOTTLE_DOMAIN", "RUSTUP_DIST_SERVER"):
         val = os.environ.get(env_key, "")
         if not val:
             continue
         for dom, (label, rule) in CN_MIRROR_DOMAINS.items():
-            if re.search(r"(?<![A-Za-z0-9-])" + re.escape(dom) + r"(?![A-Za-z0-9.-])", val, re.I):
-                hits.setdefault(
-                    rule,
-                    {
-                        "id": f"mirror_{dom.replace('.', '_')}",
-                        "label": label,
-                        "domain": dom,
-                        "source": f"env:{env_key}",
-                        "rule": rule,
-                    },
-                )
+            if dom in val:
+                hits.setdefault(rule, {"id": f"mirror_{dom.replace('.', '_')}", "label": label, "domain": dom, "source": f"env:{env_key}", "rule": rule})
     return list(hits.values())
 
 
-def detect_local_services(existing_template_rules: set, launch_dirs=None, cloudstorage_dir=None, gaps=None):
+def detect_local_services(existing_template_rules: set, launch_dirs=None, cloudstorage_dir=None):
     """Read-only inspection of macOS LaunchAgents/Daemons, CloudStorage mounts, and Cloud CLI presence (metadata only; zero credentials read)."""
     home = Path.home()
-    l_dirs = (
-        [Path(d) for d in launch_dirs]
-        if launch_dirs
-        else [
-            home / "Library/LaunchAgents",
-            Path("/Library/LaunchAgents"),
-            Path("/Library/LaunchDaemons"),
-        ]
-    )
+    l_dirs = [Path(d) for d in launch_dirs] if launch_dirs else [
+        home / "Library/LaunchAgents",
+        Path("/Library/LaunchAgents"),
+        Path("/Library/LaunchDaemons"),
+    ]
     cs_dir = Path(cloudstorage_dir) if cloudstorage_dir else (home / "Library/CloudStorage")
 
     detected_services = []
@@ -1457,49 +1041,44 @@ def detect_local_services(existing_template_rules: set, launch_dirs=None, clouds
         try:
             if not ld.is_dir():
                 continue
-            for f in directory_entries(ld):
+            for f in sorted(ld.iterdir()):
                 if f.suffix == ".plist" and not f.name.startswith("com.apple."):
                     plist_names.append((f.name.lower(), str(f)))
-        except OSError:
-            gap(gaps, "services")
+        except PermissionError:
             continue
 
     for sig in LOCAL_SERVICE_SIGNATURES:
         matched_files = [fp for fname, fp in plist_names if any(p in fname for p in sig["patterns"])]
         if matched_files and sig["id"] not in seen_ids:
             seen_ids.add(sig["id"])
-            detected_services.append(
-                {
-                    "id": sig["id"],
-                    "label": sig["label"],
-                    "source": "LaunchAgents/Daemons",
-                    "kind": sig["kind"],
-                    "advice": sig["advice"],
-                    "newRules": [r for r in sig["rules"] if r not in existing_template_rules],
-                }
-            )
+            detected_services.append({
+                "id": sig["id"],
+                "label": sig["label"],
+                "source": "LaunchAgents/Daemons",
+                "kind": sig["kind"],
+                "advice": sig["advice"],
+                "newRules": [r for r in sig["rules"] if r not in existing_template_rules],
+            })
 
     # 2. Scan ~/Library/CloudStorage mount names
     try:
         if cs_dir.is_dir():
-            for entry in directory_entries(cs_dir):
+            for entry in sorted(cs_dir.iterdir()):
                 low = entry.name.lower()
                 for token, label, kind, advice, rules in CLOUDSTORAGE_SIGNATURES:
                     sid = f"cloud_{token}"
                     if token in low and sid not in seen_ids:
                         seen_ids.add(sid)
-                        detected_services.append(
-                            {
-                                "id": sid,
-                                "label": f"{label} ({entry.name})",
-                                "source": "CloudStorage",
-                                "kind": kind,
-                                "advice": advice,
-                                "newRules": [r for r in rules if r not in existing_template_rules],
-                            }
-                        )
-    except OSError:
-        gap(gaps, "services")
+                        detected_services.append({
+                            "id": sid,
+                            "label": f"{label} ({entry.name})",
+                            "source": "CloudStorage",
+                            "kind": kind,
+                            "advice": advice,
+                            "newRules": [r for r in rules if r not in existing_template_rules],
+                        })
+    except PermissionError:
+        pass
 
     # 3. Scan Cloud & Dev CLI config directory presence (never reads file contents)
     for rel, label, kind, advice, rules in CLOUD_CLI_PROBES:
@@ -1509,18 +1088,15 @@ def detect_local_services(existing_template_rules: set, launch_dirs=None, clouds
                 sid = f"cli_{rel.strip('.').replace('/', '_')}"
                 if sid not in seen_ids:
                     seen_ids.add(sid)
-                    detected_services.append(
-                        {
-                            "id": sid,
-                            "label": label,
-                            "source": "LocalCLI",
-                            "kind": kind,
-                            "advice": advice,
-                            "newRules": [r for r in rules if r not in existing_template_rules],
-                        }
-                    )
-        except OSError:
-            gap(gaps, "services")
+                    detected_services.append({
+                        "id": sid,
+                        "label": label,
+                        "source": "LocalCLI",
+                        "kind": kind,
+                        "advice": advice,
+                        "newRules": [r for r in rules if r not in existing_template_rules],
+                    })
+        except PermissionError:
             continue
 
     return detected_services
@@ -1534,7 +1110,7 @@ def detect_http_storages(existing_template_rules: set, matched_app_names: set, h
     try:
         if not hs_dir.is_dir():
             return {"accessible": False, "cnBundles": [], "otherThirdPartyCount": 0}
-        entries = directory_entries(hs_dir)
+        entries = sorted(hs_dir.iterdir())
     except (PermissionError, OSError):
         return {"accessible": False, "cnBundles": [], "otherThirdPartyCount": 0}
 
@@ -1553,72 +1129,61 @@ def detect_http_storages(existing_template_rules: set, matched_app_names: set, h
             prefix, vlabel, vrules = matched_vendor
             if name not in seen:
                 seen.add(name)
-                cn_hits.append(
-                    {
-                        "id": f"hs_{re.sub(r'[^a-z0-9]+', '_', low).strip('_')}",
-                        "bundleId": name,
-                        "vendor": vlabel,
-                        "newRules": [r for r in vrules if r not in existing_template_rules],
-                    }
-                )
+                cn_hits.append({
+                    "id": f"hs_{re.sub(r'[^a-z0-9]+', '_', low).strip('_')}",
+                    "bundleId": name,
+                    "vendor": vlabel,
+                    "newRules": [r for r in vrules if r not in existing_template_rules],
+                })
         else:
             other_count += 1
 
     return {"accessible": True, "cnBundles": cn_hits, "otherThirdPartyCount": other_count}
 
 
-def detect_network_clis(existing_template_rules: set, bin_dirs=None, gaps=None):
+def detect_network_clis(existing_template_rules: set, bin_dirs=None):
     """Historical footprint #2: detect installed network-active CLI binaries (filename check only)."""
     home = Path.home()
-    dirs = (
-        [Path(d) for d in bin_dirs]
-        if bin_dirs
-        else [
-            home / ".local/bin",
-            Path("/opt/homebrew/bin"),
-            Path("/usr/local/bin"),
-            home / "go/bin",
-            home / ".cargo/bin",
-        ]
-    )
+    dirs = [Path(d) for d in bin_dirs] if bin_dirs else [
+        home / ".local/bin",
+        Path("/opt/homebrew/bin"),
+        Path("/usr/local/bin"),
+        home / "go/bin",
+        home / ".cargo/bin",
+    ]
     found = []
     seen = set()
     for d in dirs:
         try:
             if not d.is_dir():
-                if bin_dirs:
-                    gap(gaps, "clis")
                 continue
-            entries = directory_entries(d)
-        except OSError:
-            gap(gaps, "clis")
+            entries = sorted(d.iterdir())
+        except (PermissionError, OSError):
             continue
         for entry in entries:
             name = entry.name
             if name in NETWORK_CLI_SIGNATURES and name not in seen:
                 seen.add(name)
                 label, kind, advice, rules = NETWORK_CLI_SIGNATURES[name]
-                found.append(
-                    {
-                        "id": f"netcli_{name.replace('-', '_')}",
-                        "binary": name,
-                        "path": str(entry),
-                        "label": label,
-                        "kind": kind,
-                        "advice": advice,
-                        "newRules": [r for r in rules if r not in existing_template_rules],
-                    }
-                )
+                found.append({
+                    "id": f"netcli_{name.replace('-', '_')}",
+                    "binary": name,
+                    "path": str(entry),
+                    "label": label,
+                    "kind": kind,
+                    "advice": advice,
+                    "newRules": [r for r in rules if r not in existing_template_rules],
+                })
     return found
 
 
 def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
     """Historical footprint #3: extract custom DIRECT rules from existing Clash/FlClash/ClashX configs
-    Reads selected local profiles in memory and extracts candidate rules."""
+    (ONLY parses rules: ending in DIRECT; NEVER reads proxies:, passwords, or subscription URLs)."""
     direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
     existing_exact = set()
     if template_path and Path(template_path).is_file():
-        for ln in safety.read_text(template_path, limit=8 * 1024 * 1024, private=False).splitlines():
+        for ln in Path(template_path).read_text(encoding="utf-8", errors="ignore").splitlines():
             s = ln.strip()
             if s.startswith("- "):
                 existing_exact.add(s[2:].strip().strip("'\""))
@@ -1630,11 +1195,7 @@ def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
             candidates_files.append(("Custom", Path(p).expanduser()))
     else:
         known = [
-            (
-                "Clash Verge",
-                home
-                / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml",
-            ),
+            ("Clash Verge", home / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
             ("FlClash", home / "Library/Application Support/com.follow.clash/config.yaml"),
             ("Mihomo Party", home / "Library/Application Support/mihomo-party/work/config.yaml"),
             ("Clash Party", home / "Library/Application Support/clash-party/work/config.yaml"),
@@ -1654,9 +1215,11 @@ def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
         try:
             if not path.is_file():
                 continue
-            text = safety.read_text(path, limit=8 * 1024 * 1024, private=False)
-        except (OSError, ValueError):
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except PermissionError:
             tcc_blocked.append(label)
+            continue
+        except OSError:
             continue
 
         m = re.search(r"(?m)^rules:\s*\n(.*)", text, re.S)
@@ -1713,7 +1276,7 @@ def detect_legacy_proxy_direct_rules(template_path=None, override_configs=None):
 def detect_active_outbound_processes():
     """Live telemetry #1: fast 0.1s snapshot of currently active outbound processes via lsof (zero sudo)."""
     try:
-        r = subprocess.run(["/usr/sbin/lsof", "-i", "-n", "-P"], capture_output=True, text=True, timeout=6)
+        r = subprocess.run(["lsof", "-i", "-n", "-P"], capture_output=True, text=True, timeout=6)
         if r.returncode not in (0, 1) or not r.stdout:
             return {"available": False, "processes": []}
     except Exception:
@@ -1743,16 +1306,53 @@ def detect_active_outbound_processes():
     }
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, unix_path: str, timeout: float = 3.0):
+        super().__init__("localhost", timeout=timeout)
+        self._unix_path = unix_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._unix_path)
+        self.sock = sock
+
+
 def detect_clash_live_connections(template_path=None, sock_override=None):
-    """Only ask the authenticated local service socket for the selected live source."""
-    if sock_override is not None:
-        raise safety.Refusal("CUSTOM_SOCKET_DISABLED", 2)
+    """Live telemetry #2: query local Clash Verge Mihomo UNIX socket GET /connections (zero HTTP controller needed).
+    Aggregates ONLY eTLD+1 domain, process name, rule, chain, and bytes — never URL paths/queries."""
+    uid = os.getuid()
+    tmpdir = Path(os.environ.get("TMPDIR", "/tmp"))
+    sock_candidates = [Path(sock_override)] if sock_override else [
+        Path(f"/var/run/clash-verge-service/users/{uid}/verge-mihomo.sock"),
+        tmpdir / "verge-mihomo.sock",
+        Path("/tmp/verge-mihomo.sock"),
+    ]
+    sock_path = None
+    for sp in sock_candidates:
+        try:
+            if sp.is_socket():
+                sock_path = sp
+                break
+        except (PermissionError, OSError):
+            continue
+
+    if not sock_path:
+        return {"available": False, "reason": "clash_socket_not_found"}
+
     try:
-        payload = runtime_io.request("/connections")
-        if not isinstance(payload.get("connections"), list):
-            raise safety.Refusal("NO_CONNECTION_EVIDENCE")
-    except Exception:
-        return {"available": False, "reason": "CONTROLLER_UNAVAILABLE"}
+        conn = _UnixHTTPConnection(str(sock_path), timeout=3.0)
+        conn.request("GET", "/connections", headers={"Host": "localhost"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        if resp.status != 200:
+            return {"available": False, "reason": f"http_status_{resp.status}"}
+        payload = json.loads(body.decode("utf-8", errors="ignore"))
+    except PermissionError:
+        return {"available": False, "reason": "sandbox_or_permission_denied"}
+    except Exception as e:
+        return {"available": False, "reason": f"socket_error:{type(e).__name__}"}
 
     direct_domains, direct_suffixes = parse_template_domain_coverage(template_path)
     conns = payload.get("connections") or []
@@ -1774,35 +1374,28 @@ def detect_clash_live_connections(template_path=None, sock_override=None):
 
         is_direct = final_chain.upper() == "DIRECT"
         is_reject = final_chain.upper() == "REJECT"
-        if is_reject or not final_chain:
+        if is_reject:
             continue
 
         if is_direct:
-            if dom in OVERSEAS_MUST_PROXY_DOMAINS and not is_domain_covered(
-                dom, direct_domains, direct_suffixes
-            ):
-                entry = overseas_hitting_direct.setdefault(
-                    dom, {"domain": dom, "count": 0, "rule": rule, "processes": set()}
-                )
+            if dom in OVERSEAS_MUST_PROXY_DOMAINS and not is_domain_covered(dom, direct_domains, direct_suffixes):
+                entry = overseas_hitting_direct.setdefault(dom, {"domain": dom, "count": 0, "rule": rule, "processes": set()})
                 entry["count"] += 1
                 entry["processes"].add(proc)
         else:
             # Went through proxy
             is_cn = dom.endswith(".cn") or dom in KNOWN_CN_WEB_SERVICES
             if is_cn and not is_domain_covered(dom, direct_domains, direct_suffixes):
-                entry = cn_hitting_proxy.setdefault(
-                    dom,
-                    {
-                        "id": f"live_{dom.replace('.', '_')}",
-                        "domain": dom,
-                        "label": KNOWN_CN_WEB_SERVICES.get(dom, f"正誤走代理的 .cn 網域 ({dom})"),
-                        "count": 0,
-                        "bytes": 0,
-                        "rule": rule,
-                        "processes": set(),
-                        "suggestedRule": f"DOMAIN-SUFFIX,{dom},DIRECT",
-                    },
-                )
+                entry = cn_hitting_proxy.setdefault(dom, {
+                    "id": f"live_{dom.replace('.', '_')}",
+                    "domain": dom,
+                    "label": KNOWN_CN_WEB_SERVICES.get(dom, f"正誤走代理的 .cn 網域 ({dom})"),
+                    "count": 0,
+                    "bytes": 0,
+                    "rule": rule,
+                    "processes": set(),
+                    "suggestedRule": f"DOMAIN-SUFFIX,{dom},DIRECT",
+                })
                 entry["count"] += 1
                 entry["bytes"] += total_bytes
                 entry["processes"].add(proc)
@@ -1822,20 +1415,17 @@ def detect_clash_live_connections(template_path=None, sock_override=None):
         overseas_direct_list.append(item)
 
     top_match = []
-    for dom, info in sorted(
-        match_proxy_agg.items(), key=lambda kv: (-kv[1]["bytes"], -kv[1]["count"], kv[0])
-    )[:10]:
-        top_match.append(
-            {
-                "domain": dom,
-                "count": info["count"],
-                "bytes": info["bytes"],
-                "processes": sorted(info["processes"]),
-            }
-        )
+    for dom, info in sorted(match_proxy_agg.items(), key=lambda kv: (-kv[1]["bytes"], -kv[1]["count"], kv[0]))[:10]:
+        top_match.append({
+            "domain": dom,
+            "count": info["count"],
+            "bytes": info["bytes"],
+            "processes": sorted(info["processes"]),
+        })
 
     return {
         "available": True,
+        "socketPath": str(sock_path),
         "totalActiveConnections": len(conns),
         "cnTrafficHittingProxy": cn_list,
         "overseasHittingDirect": overseas_direct_list,
@@ -1849,31 +1439,14 @@ AIRPORT_OFFLOAD_HINTS = {
     "media": {
         "label": "海外影音串流 (YouTube / Netflix / Spotify / Twitch / TikTok)",
         "apps": {"Spotify.app"},
-        "domains": {
-            "youtube.com",
-            "youtu.be",
-            "googlevideo.com",
-            "netflix.com",
-            "spotify.com",
-            "twitch.tv",
-            "vimeo.com",
-            "tiktok.com",
-        },
+        "domains": {"youtube.com", "youtu.be", "googlevideo.com", "netflix.com", "spotify.com", "twitch.tv", "vimeo.com", "tiktok.com"},
         "note": "影音串流極耗家寬流量（註：若重視 YouTube 美區 Premium/演算法可移除 youtube.com，僅分流其餘串流）。",
     },
     "dev_downloads": {
         "label": "開發大檔與鏡像下載 (GitHub Releases / Docker Hub / HuggingFace / Homebrew)",
         "apps": {"Docker.app", "OrbStack.app"},
         "clis": {"gh", "ollama"},
-        "domains": {
-            "github.com",
-            "githubusercontent.com",
-            "docker.com",
-            "huggingface.co",
-            "brew.sh",
-            "npmjs.com",
-            "pypi.org",
-        },
+        "domains": {"github.com", "githubusercontent.com", "docker.com", "huggingface.co", "brew.sh", "npmjs.com", "pypi.org"},
         "note": "容器鏡像、AI 模型權重與 Release 壓縮包動輒數 GB，走普通機場既快又省家寬配額。",
     },
     "gaming": {
@@ -1885,23 +1458,13 @@ AIRPORT_OFFLOAD_HINTS = {
     "social_media": {
         "label": "海外社群媒體影音 (Instagram / Telegram / Discord / Reddit / Pinterest)",
         "apps": {"Telegram.app", "Telegram Lite.app", "Discord.app"},
-        "domains": {
-            "instagram.com",
-            "telegram.org",
-            "t.me",
-            "discord.com",
-            "reddit.com",
-            "pinterest.com",
-            "twimg.com",
-        },
+        "domains": {"instagram.com", "telegram.org", "t.me", "discord.com", "reddit.com", "pinterest.com", "twimg.com"},
         "note": "高頻圖片／短影音下載分流至普通機場可大幅降低家寬消耗。",
     },
 }
 
 
-def compute_airport_offload_recommendations(
-    installed_apps: dict, network_clis: list, browser_report, clash_live
-):
+def compute_airport_offload_recommendations(installed_apps: dict, network_clis: list, browser_report, clash_live):
     """Recommend which high-bandwidth overseas categories should go to an optional airport subscription group."""
     app_names_lower = {k.lower() for k in installed_apps.keys()}
     cli_names = {c["binary"] for c in (network_clis or [])}
@@ -1925,15 +1488,13 @@ def compute_airport_offload_recommendations(
         for d in spec.get("domains", set()):
             if d in seen_domains:
                 triggers.append(f"實況:{d}")
-        recs.append(
-            {
-                "category": cat_id,
-                "label": spec["label"],
-                "detectedSignals": triggers,
-                "recommended": len(triggers) > 0 or cat_id == "dev_downloads",
-                "note": spec["note"],
-            }
-        )
+        recs.append({
+            "category": cat_id,
+            "label": spec["label"],
+            "detectedSignals": triggers,
+            "recommended": len(triggers) > 0 or cat_id == "dev_downloads",
+            "note": spec["note"],
+        })
     return recs
 
 
@@ -1947,17 +1508,14 @@ def scan_environment(
     bin_dirs=None,
     legacy_configs=None,
     mihomo_sock=None,
-    skip_live_net=True,
-    sources=(),
-    inventory_apps=True,
+    skip_live_net=False,
 ):
-    gaps = set()
-    installed = discover_installed_apps(apps_dirs, gaps=gaps) if inventory_apps else {}
+    installed = discover_installed_apps(apps_dirs)
     installed_lower = {k.lower(): (k, v) for k, v in installed.items()}
 
     existing_template_rules = set()
     if template_path and Path(template_path).is_file():
-        for ln in safety.read_text(template_path, limit=8 * 1024 * 1024, private=False).splitlines():
+        for ln in Path(template_path).read_text(encoding="utf-8", errors="ignore").splitlines():
             s = ln.strip()
             if s.startswith("- "):
                 existing_template_rules.add(s[2:].strip().strip("'\""))
@@ -2003,40 +1561,16 @@ def scan_environment(
 
     # Detect developer CN mirrors & local background/cloud services
     dev_mirrors = []
-    for m in (
-        detect_dev_mirrors("shell" in sources, "dev" in sources, gaps=gaps)
-        if set(sources) & {"dev", "shell"}
-        else []
-    ):
+    for m in detect_dev_mirrors():
         m["alreadyInTemplate"] = m["rule"] in existing_template_rules
         dev_mirrors.append(m)
 
-    local_services = (
-        detect_local_services(existing_template_rules, gaps=gaps) if "services" in sources else []
-    )
-    http_storages = (
-        detect_http_storages(existing_template_rules, matched_app_keys, http_storage_dir=http_storage_dir)
-        if "storage" in sources
-        else {}
-    )
-    network_clis = (
-        detect_network_clis(existing_template_rules, bin_dirs=bin_dirs, gaps=gaps)
-        if "clis" in sources
-        else []
-    )
-    legacy_proxy = (
-        detect_legacy_proxy_direct_rules(template_path=template_path, override_configs=legacy_configs)
-        if "legacy" in sources
-        else {}
-    )
-    active_outbound = (
-        {"available": False, "processes": []} if skip_live_net else detect_active_outbound_processes()
-    )
-    clash_live = (
-        {"available": False, "reason": "skipped"}
-        if skip_live_net
-        else detect_clash_live_connections(template_path=template_path, sock_override=mihomo_sock)
-    )
+    local_services = detect_local_services(existing_template_rules)
+    http_storages = detect_http_storages(existing_template_rules, matched_app_keys, http_storage_dir=http_storage_dir)
+    network_clis = detect_network_clis(existing_template_rules, bin_dirs=bin_dirs)
+    legacy_proxy = detect_legacy_proxy_direct_rules(template_path=template_path, override_configs=legacy_configs)
+    active_outbound = {"available": False, "processes": []} if skip_live_net else detect_active_outbound_processes()
+    clash_live = {"available": False, "reason": "skipped"} if skip_live_net else detect_clash_live_connections(template_path=template_path, sock_override=mihomo_sock)
 
     suggested_flags = []
     if not has_container:
@@ -2044,23 +1578,42 @@ def scan_environment(
     if not has_remote:
         suggested_flags.append("若無使用 UU / ToDesk / 向日葵，可加 --no-remote-direct")
 
+    # 3.4 Running Docker proxy containers (anti-double-tunneling / 防二次套娃)
+    docker_bin = shutil.which("docker")
+    if docker_bin:
+        try:
+            d_out = subprocess.run(
+                [docker_bin, "ps", "--format", "{{.Names}}\t{{.Image}}"],
+                capture_output=True, text=True, timeout=3,
+            ).stdout
+            proxy_ctns = []
+            for ln in d_out.splitlines():
+                parts = ln.split("\t", 1)
+                if len(parts) == 2 and re.search(r"(mihomo|clash|sing-box|xray|v2ray|hysteria|tuic)", ln, re.I):
+                    proxy_ctns.append(f"{parts[0]} ({parts[1]})")
+            if proxy_ctns:
+                local_services.append({
+                    "id": "docker_proxy_containers",
+                    "source": "Docker",
+                    "label": f"容器內獨立代理 ({', '.join(proxy_ctns[:4])})",
+                    "advice": "偵測到 Docker 內運行獨立代理核心！容器走 REALITY（偽裝 SNI）或 Hysteria2（UDP）出站時，宿主機只看得到純 IP，光靠域名規則無法防二次套娃；請對該容器連出的海外節點入口 IP 補上 AND,((PROCESS-NAME,com.docker.backend),(IP-CIDR,<入口IP>/32,no-resolve)),DIRECT。",
+                    "newRules": [],
+                })
+        except Exception:
+            pass
+
     browser_report = None
-    if include_browser_history or "bookmarks" in sources:
+    if include_browser_history:
         browser_report = scan_browser_history(
             days=history_days,
             template_path=template_path,
             override_history_paths=override_history_paths,
-            history=include_browser_history,
-            bookmarks="bookmarks" in sources,
         )
 
-    airport_offload = compute_airport_offload_recommendations(
-        installed, network_clis, browser_report, clash_live
-    )
+    airport_offload = compute_airport_offload_recommendations(installed, network_clis, browser_report, clash_live)
 
     return {
         "totalAppsScanned": len(installed),
-        "inventoryGaps": sorted(gaps),
         "builtinDirectCovered": builtin_direct,
         "recommendedDirect": recommended_direct,
         "optionalAsk": optional_ask,
@@ -2116,9 +1669,7 @@ def collect_export_rules(report, include_spec: str):
                 add_rule(r)
 
     for hs in (report.get("historicalHttpStorages") or {}).get("cnBundles", []):
-        if hs.get("newRules") and (
-            include_all_rec or "http_storages" in tokens or hs["id"].lower() in tokens
-        ):
+        if hs.get("newRules") and (include_all_rec or "http_storages" in tokens or hs["id"].lower() in tokens):
             for r in hs["newRules"]:
                 add_rule(r)
 
@@ -2147,83 +1698,185 @@ def collect_export_rules(report, include_spec: str):
     return rules
 
 
+def print_human_report(report):
+    print("================================================================")
+    print(f" 本機軟體與服務分流掃描建議（共掃描 {report['totalAppsScanned']} 款已安裝應用）")
+    print("================================================================")
+
+    print("\n[1] ✅ 模板已內建直連（無需額外新增）")
+    if report["builtinDirectCovered"]:
+        for item in report["builtinDirectCovered"]:
+            print(f"  - {item['label']}")
+    else:
+        print("  （未偵測到內建清單中的國內桌面 App）")
+
+    print("\n[2] 💡 強烈建議新增至 DIRECT 直連白名單（本機有裝、模板未內建）")
+    if report["recommendedDirect"]:
+        for item in report["recommendedDirect"]:
+            print(f"  - [{item['id']}] {item['label']}（{item['category']}）")
+            print(f"      原因: {item['reason']}")
+            for r in item.get("newRules", []):
+                print(f"      規則: {r}")
+    else:
+        print("  （無額外必補國內桌面 App，標準白名單已足夠）")
+
+    new_mirrors = [m for m in report["devMirrors"] if not m.get("alreadyInTemplate")]
+    if new_mirrors:
+        print("\n[2.5] 💡 偵測到開發工具使用國內鏡像源（建議補進 DIRECT）")
+        for m in new_mirrors:
+            print(f"  - [{m['id']}] {m['label']} ({m['domain']}) ← {m['source']}")
+            print(f"      規則: {m['rule']}")
+
+    print("\n[3] ⚖️ 視需求確認是否直連（大流量／帳號地區權衡）")
+    if report["optionalAsk"]:
+        for item in report["optionalAsk"]:
+            print(f"  - [{item['id']}] {item['label']}：{item['reason']}")
+    else:
+        print("  （無）")
+
+    print("\n[4] 🛡️ 必須維持走 PROXY（美區家寬，嚴禁加入直連）")
+    if report["mustProxy"]:
+        for item in report["mustProxy"]:
+            rg = " → Stage 7 建議勾選進 RouteGuard 保護" if item.get("routeguard_candidate") else ""
+            print(f"  - {item['label']}{rg}")
+    else:
+        print("  （尚未安裝常見海外／AI 桌面客戶端）")
+
+    print("\n[5] 🔗 VPN / 容器與本機常駐服務／雲端同步／雲端 CLI 偵測")
+    if report["vpnCoexist"]:
+        for item in report["vpnCoexist"]:
+            print(f"  - {item['label']}：{item['advice']}")
+    if report.get("localServices"):
+        for svc in report["localServices"]:
+            extra = f" → 建議補規則: {', '.join(svc['newRules'])}" if svc.get("newRules") else ""
+            print(f"  - [{svc['source']}] {svc['label']}：{svc['advice']}{extra}")
+    if not report["vpnCoexist"] and not report.get("localServices"):
+        print("  （未偵測到需特別處理的第三方 VPN、背景服務、雲端掛載或雲端 CLI）")
+
+    if report["suggestedBuilderFlags"]:
+        print("\n[6] ⚙️ build_clash_profile.py 參數建議")
+        for f in report["suggestedBuilderFlags"]:
+            print(f"  - {f}")
+
+    if report["unclassifiedThirdParty"]:
+        print(f"\n[7] 🔍 其他第三方軟體（共 {len(report['unclassifiedThirdParty'])} 款，供 AI 協助判別有無小眾國內軟體需直連）")
+        names = [u["name"].removesuffix(".app") for u in report["unclassifiedThirdParty"]]
+        print("  " + ", ".join(names))
+
+    # Historical footprints section: HTTPStorages + Network CLIs + Legacy Proxy DIRECT rules
+    hs = report.get("historicalHttpStorages") or {}
+    clis = report.get("installedNetworkClis") or []
+    leg = report.get("legacyProxyDirect") or {}
+    print("\n[8] 🕰️ 歷史使用足跡（HTTPStorages 連網套件 / 網路型 CLI / 舊代理自訂直連）")
+    if hs.get("cnBundles"):
+        print("  • 曾連網的國內軟體／背景助手（HTTPStorages，不讀 Cookie）：")
+        for b in hs["cnBundles"]:
+            extra = f" → 建議補規則: {', '.join(b['newRules'])}" if b.get("newRules") else ""
+            print(f"    - {b['bundleId']}（{b['vendor']}）{extra}")
+    if clis:
+        print("  • 已安裝的網路型 CLI 工具：")
+        for c in clis:
+            extra = f" → 建議補規則: {', '.join(c['newRules'])}" if c.get("newRules") else ""
+            print(f"    - {c['binary']}（{c['label']}）：{c['advice']}{extra}")
+    if leg.get("customDirectCandidates"):
+        print(f"  • 既有舊代理配置（{', '.join(leg['scannedSources'])}）偵測到 {leg['totalCustomDirectFound']} 條額外自訂 DIRECT 規則（已過濾模板重複、海外網域與 {leg['skippedSingleIpCount']} 條私人 IP；加 --include legacy_direct 可一併匯出）：")
+        for item in leg["customDirectCandidates"][:15]:
+            print(f"    - [{item['source']}] {item['rule']}")
+    elif not hs.get("cnBundles") and not clis:
+        print("  （未偵測到額外歷史連網足跡）")
+
+    # Live network telemetry section: lsof + Clash Mihomo UNIX socket
+    ao = report.get("activeOutboundProcesses") or {}
+    cl = report.get("clashLiveAudit") or {}
+    print("\n[9] 📡 即時網路實況（活躍外連進程 ＋ Clash Mihomo 本機連線審計）")
+    if ao.get("available") and ao.get("processes"):
+        summary = ", ".join(f"{p['process']}({p['outboundSockets']})" for p in ao["processes"][:12])
+        print(f"  • 此刻活躍外連進程 (lsof): {summary}")
+    if cl.get("available"):
+        print(f"  • Clash Mihomo UNIX Socket 實況（活躍連線 {cl['totalActiveConnections']} 條）：")
+        if cl.get("overseasHittingDirect"):
+            print("    🚨 [告警] 偵測到海外／AI 網域意外命中 DIRECT（請立即檢查規則！）：")
+            for o in cl["overseasHittingDirect"]:
+                print(f"       - {o['domain']} (規則: {o['rule']}, 進程: {', '.join(o['processes'])})")
+        if cl.get("cnTrafficHittingProxy"):
+            print("    💡 偵測到國內網域正誤走 PROXY（建議補進 DIRECT 省家寬防送中）：")
+            for x in cl["cnTrafficHittingProxy"]:
+                print(f"       - [{x['id']}] {x['domain']} ({x['count']} 連線 / {x['bytes']} B, 進程: {', '.join(x['processes'])}) → {x['suggestedRule']}")
+        else:
+            print("    ✅ 目前活躍連線未見國內 .cn / 已知國內服務誤走 PROXY")
+        if cl.get("topMatchProxyDomains"):
+            top_s = ", ".join(f"{t['domain']}({t['count']})" for t in cl["topMatchProxyDomains"][:8])
+            print(f"    • 命中 MATCH 走代理的前幾大其他網域（供檢視）: {top_s}")
+    else:
+        print(f"  • Clash 即時連線審計: 略過（{cl.get('reason', '尚未啟動 Clash')}）")
+
+    bh = report.get("browserHistory")
+    if bh:
+        print(f"\n[10] 🌐 瀏覽器高頻常用站點分流掃描（近 {bh['daysWindow']} 天 · 僅統計一級網域與次數，不讀路徑／標題）")
+        if bh["scannedSources"]:
+            print(f"  已掃描來源: {', '.join(bh['scannedSources'])}（已有 {bh['alreadyCoveredByTemplateCount']} 個高頻國內網域在模板白名單內）")
+        if bh["tccBlocked"]:
+            blocked_names = ", ".join(sorted({b["browser"] for b in bh["tccBlocked"]}))
+            print(f"  [WARN] 受 macOS 隱私授權 (TCC) 限制無法讀取: {blocked_names}")
+            print("         （如需掃描，請在「系統設定 → 隱私權與安全性 → 完全磁碟取用權限」授權目前終端後重跑）")
+        if bh["recommendedCnDomains"]:
+            print("  💡 建議補進 DIRECT 的高頻國內網域（.cn 或常見國內服務，模板尚未收錄）：")
+            for item in bh["recommendedCnDomains"]:
+                print(f"    - [{item['id']}] {item['domain']} — {item['label']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
+        elif bh["scannedSources"]:
+            print("  （未發現漏網的高頻國內 .cn / 常見國內服務網域，標準 864 條白名單已完整涵蓋）")
+        if bh["unclassifiedFrequentDomains"]:
+            print("  🔍 其他高頻未分類網域（僅供人工／AI 確認，切勿將海外站點加入 DIRECT）：")
+            for item in bh["unclassifiedFrequentDomains"]:
+                print(f"    - {item['domain']}（訪問 {item['visits']} 次 / 書籤 {item['bookmarks']} 個）")
+
+    print("\n[11] ✈️ 必配「普通機場高流量分流軌」建議（標準三軌必傳 --sub-url）")
+    print("  （核心 AI 如 Claude/ChatGPT/Codex/Cursor 與 Google 帳號一律硬鎖定在美區家寬 PROXY，絕不分流至機場）")
+    rec_cats = []
+    for item in report.get("airportOffloadRecommendations", []):
+        sig = f" [本機偵測: {', '.join(item['detectedSignals'])}]" if item["detectedSignals"] else ""
+        mark = "⭐ 推薦開啟" if item["recommended"] else "○ 預設開啟"
+        print(f"  - [{item['category']}] {mark} — {item['label']}{sig}")
+        print(f"      說明: {item['note']}")
+        if item["recommended"]:
+            rec_cats.append(item["category"])
+    print(f"  預設全開 --sub-categories: dev_downloads,gaming,media,social_media（本機強訊號: {','.join(rec_cats) or 'dev_downloads'}）")
+
+    print("\n================================================================")
+    has_svc_rec = any(bool(s.get("newRules")) for s in report.get("localServices", []))
+    has_hs_rec = any(bool(b.get("newRules")) for b in hs.get("cnBundles", []))
+    has_cli_rec = any(bool(c.get("newRules")) for c in clis)
+    has_live_rec = bool(cl.get("cnTrafficHittingProxy"))
+    has_bh_rec = bool(bh and bh.get("recommendedCnDomains"))
+    if report["recommendedDirect"] or new_mirrors or has_svc_rec or has_hs_rec or has_cli_rec or has_live_rec or has_bh_rec:
+        inc = "recommended,browser_cn" if has_bh_rec else "recommended"
+        bh_flag = " --scan-browser-history" if bh else ""
+        print(" 匯出建議直連規則範例：")
+        print(f"   python3 ./scripts/scan_split_routing.py{bh_flag} --export-rules /tmp/extra-direct.txt --include {inc}")
+        print("   python3 ./scripts/build_clash_profile.py --front ... --landing ... --sub-url <普通機場訂閱> --extra-direct-file /tmp/extra-direct.txt -o ~/Downloads/us-tun-profile.yaml")
+    else:
+        print(" 本機無額外必補直連規則，可直接帶 --sub-url <普通機場訂閱> 生成標準三軌配置。")
+    print("================================================================")
+
+
 def main() -> int:
     default_tmpl = Path(__file__).resolve().parent.parent / "resources" / "clash-tun-cn-whitelist.yaml"
-    parser = safety.Parser(
-        description="3-dimension macOS split-routing scanner (static configs + historical footprints + live network telemetry)."
-    )
-    parser.add_argument("--json", action="store_true", help="Compatibility flag. JSON is the default.")
-    parser.add_argument(
-        "--source",
-        choices=["dev", "shell", "services", "storage", "clis", "legacy", "live", "bookmarks"],
-        action="append",
-        default=[],
-        help="Opt in to one additional local source (repeatable)",
-    )
-    parser.add_argument(
-        "--details", action="store_true", help="Include app category identifiers and domain suggestions"
-    )
-
-    parser.add_argument(
-        "--no-apps", action="store_true", help="Inspect selected sources without application inventory"
-    )
-    parser.add_argument(
-        "--apps-dir",
-        action="append",
-        help="Override Applications directory to scan (repeatable, for testing)",
-    )
+    parser = argparse.ArgumentParser(description="3-dimension macOS split-routing scanner (static configs + historical footprints + live network telemetry).")
+    parser.add_argument("--json", action="store_true", help="Output structured JSON report")
+    parser.add_argument("--apps-dir", action="append", help="Override Applications directory to scan (repeatable, for testing)")
     parser.add_argument("--http-storage-dir", help="Override ~/Library/HTTPStorages dir (for testing)")
-    parser.add_argument(
-        "--bin-dir", action="append", help="Override CLI bin directories (repeatable, for testing)"
-    )
-    parser.add_argument(
-        "--legacy-config",
-        action="append",
-        help="Override legacy proxy config path(s) to inspect for DIRECT rules (for testing)",
-    )
+    parser.add_argument("--bin-dir", action="append", help="Override CLI bin directories (repeatable, for testing)")
+    parser.add_argument("--legacy-config", action="append", help="Override legacy proxy config path(s) to inspect for DIRECT rules (for testing)")
+    parser.add_argument("--mihomo-sock", help="Override Clash Mihomo UNIX socket path (for testing)")
     parser.add_argument("--skip-live-net", action="store_true", help="Skip lsof and Clash live socket checks")
-    parser.add_argument(
-        "--scan-browser-history",
-        action="store_true",
-        help="Opt in to local history processing. Copies databases temporarily and reads full URL strings.",
-    )
-    parser.add_argument(
-        "--days", type=int, default=60, help="Lookback window in days for browser history scan (default: 60)"
-    )
-    parser.add_argument(
-        "--history-file",
-        action="append",
-        help="Override browser History/Bookmarks file path (repeatable, for testing)",
-    )
-    parser.add_argument(
-        "--template",
-        type=Path,
-        default=default_tmpl,
-        help="Clash template YAML to check already-covered rules",
-    )
-    parser.add_argument(
-        "--export-rules",
-        type=Path,
-        help="Write selected extra DIRECT rules to this file (for build_clash_profile.py --extra-direct-file)",
-    )
-    parser.add_argument(
-        "--include",
-        help="Which rule sets/IDs to export: 'recommended' (incl. apps/mirrors/services/live_leaks), 'browser_cn', 'legacy_direct', 'all', or comma-separated IDs/domains",
-    )
+    parser.add_argument("--scan-browser-history", action="store_true", help="Also scan Chrome/Arc/Brave/Edge/Safari History & Bookmarks (eTLD+1 domains & counts only; NEVER reads paths/titles)")
+    parser.add_argument("--days", type=int, default=60, help="Lookback window in days for browser history scan (default: 60)")
+    parser.add_argument("--history-file", action="append", help="Override browser History/Bookmarks file path (repeatable, for testing)")
+    parser.add_argument("--template", type=Path, default=default_tmpl, help="Clash template YAML to check already-covered rules")
+    parser.add_argument("--export-rules", type=Path, help="Write selected extra DIRECT rules to this file (for build_clash_profile.py --extra-direct-file)")
+    parser.add_argument("--include", default="recommended", help="Which rule sets/IDs to export: 'recommended' (incl. apps/mirrors/services/live_leaks), 'browser_cn', 'legacy_direct', 'all', or comma-separated IDs/domains")
     args = parser.parse_args()
 
-    if args.export_rules and (not args.include or not args.include.strip()):
-        raise safety.Refusal("SELECT_EXPORT_SCOPE", 2)
-    if args.no_apps and (args.apps_dir or not (args.source or args.scan_browser_history)):
-        raise safety.Refusal("CHOOSE_SOURCES", 2)
-    if args.skip_live_net and "live" in args.source:
-        raise safety.Refusal("CONFLICTING_LIVE_SELECTION", 2)
-    if args.history_file and not (args.scan_browser_history or "bookmarks" in args.source):
-        raise safety.Refusal("HISTORY_SCOPE_REQUIRED", 2)
-    if args.http_storage_dir and "storage" not in args.source or args.bin_dir and "clis" not in args.source:
-        raise safety.Refusal("DATA_SCOPE_REQUIRED", 2)
-    if args.legacy_config and "legacy" not in args.source:
-        raise safety.Refusal("LEGACY_SCOPE_REQUIRED", 2)
     report = scan_environment(
         apps_dirs=args.apps_dir,
         template_path=args.template,
@@ -2233,82 +1886,29 @@ def main() -> int:
         http_storage_dir=args.http_storage_dir,
         bin_dirs=args.bin_dir,
         legacy_configs=args.legacy_config,
-        inventory_apps=not args.no_apps,
-        skip_live_net=args.skip_live_net or "live" not in args.source,
-        sources=args.source,
+        mihomo_sock=args.mihomo_sock,
+        skip_live_net=args.skip_live_net,
     )
 
-    h = report["browserHistory"]
-    candidates = collect_export_rules(report, args.include or "recommended")
-    from build_clash_profile import PROTECTED_HOME_IP_DOMAINS
-    from routing import catalog
-
-    approved = catalog()
-    rules = []
-    for raw in candidates:
-        try:
-            normalized = (
-                raw
-                if raw in approved
-                else profile_checks.normalized_rule(raw, "DIRECT", PROTECTED_HOME_IP_DOMAINS)
-            )
-            if normalized not in rules:
-                rules.append(normalized)
-        except safety.Refusal:
-            continue
-    incomplete = bool(report["inventoryGaps"] or h and (h["incompleteSources"] or not h["scannedSources"]))
-    if "legacy" in args.source:
-        legacy = report["legacyProxyDirect"]
-        incomplete |= bool(
-            legacy["tccBlocked"]
-            or not legacy["scannedSources"]
-            or args.legacy_config
-            and len(args.legacy_config) != len(legacy["scannedSources"])
-        )
-    if "storage" in args.source:
-        incomplete |= not report["historicalHttpStorages"]["accessible"]
-    live = report["clashLiveAudit"]
-    if "live" in args.source and (
-        not live["available"] or not report["activeOutboundProcesses"]["available"]
-    ):
-        incomplete = True
-    message = {
-        "status": "UNKNOWN" if incomplete else "INVENTORY_ONLY",
-        "unsupportedOrDuplicate": len(candidates) - len(rules),
-        "catalogProcesses": sum(r in approved for r in rules),
-        "appsSelected": not args.no_apps,
-        "apps": report["totalAppsScanned"],
-        "sources": sorted(set(args.source)),
-        "history": bool(args.scan_browser_history),
-        "processedBrowserSources": len(h["scannedSources"]) if h else 0,
-        "unavailableBrowserSources": h["incompleteSources"] if h else 0,
-        "candidateCount": len(rules),
-        "categories": [r["category"] for r in report["airportOffloadRecommendations"] if r["recommended"]],
-        "activeProcesses": len(report["activeOutboundProcesses"]["processes"]),
-        "unclassified": len(report["unclassifiedThirdParty"]),
-        "protectedDirectObservations": len(live.get("overseasHittingDirect", [])),
-        "sourcesIncomplete": bool(incomplete),
-        "inventoryGaps": report["inventoryGaps"],
-    }
-    if args.details:
-        for group in ("recommendedDirect", "optionalAsk", "mustProxy", "vpnCoexist", "localServices"):
-            message[group] = [r["id"] for r in report[group]]
-        if h:
-            message["domains"] = [
-                {"domain": r["domain"], "visits": r["visits"]}
-                for r in h["recommendedCnDomains"] + h["unclassifiedFrequentDomains"]
-            ]
     if args.export_rules:
-        if incomplete or not rules:
-            raise safety.Refusal("EMPTY_OR_INCOMPLETE_CANDIDATES")
-        if any(len(r.splitlines()) != 1 for r in rules):
-            raise safety.Refusal("INVALID_CANDIDATE")
-        data = "".join(r + "\n" for r in rules)
-        safety.atomic_write(args.export_rules, data)
-        message["snapshotSha256"] = safety.digest(data.encode("utf-8"))
-    safety.emit(message)
-    return 1 if incomplete else 0
+        rules = collect_export_rules(report, args.include)
+        out = args.export_rules.expanduser().resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("\n".join(rules) + ("\n" if rules else ""), encoding="utf-8")
+        if args.json:
+            print(json.dumps({"exportedCount": len(rules), "outputPath": str(out), "rules": rules}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[OK] 已匯出 {len(rules)} 條自訂 DIRECT 規則至 {out}")
+            for r in rules:
+                print(f"  + {r}")
+        return 0
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print_human_report(report)
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(safety.cli(main))
+    sys.exit(main())
