@@ -18,9 +18,9 @@
      ```zsh
      ./scripts/download_deps.sh clash --mirror https://gh-proxy.com/
      ```
-  2. 或由使用者從手機／另一台已翻牆電腦下載 `Clash.Verge_*_aarch64.dmg` 傳到新機後執行：
+  2. 或由使用者從手機／另一台已翻牆電腦下載對應架構的 DMG（M 晶片為 `Clash.Verge_*_aarch64.dmg`，Intel 為 `Clash.Verge_*_x64.dmg`）傳到新機後執行：
      ```zsh
-     ./scripts/download_deps.sh clash --local-dmg /path/to/Clash.Verge_aarch64.dmg
+     ./scripts/download_deps.sh clash --local-dmg /path/to/Clash.Verge.dmg
      ```
 
 ## 2. RouteGuard 節點校驗失敗
@@ -46,7 +46,8 @@
   2. **其他 VPN**：關閉該客戶端的系統 DNS 接管／全域接管功能，或在使用線路保護期間先中斷該 VPN。
   3. 驗證 `scutil --dns | head -n 15` 主預設 `resolver #1` 回到 `198.18.0.2`（且 `route -n get 198.18.0.2` 指向 Clash `utun`），再點「檢查並啟用」。
 
-## 4. 線路保護（RouteGuard）常見異常與新版操作（v1.0.4～v1.0.9+）
+## 4. 線路保護（RouteGuard）常見異常與新版操作（v1.0.4～v1.0.10+ Universal 2）
+- **支援架構**：`v1.0.10+` 為 Universal 2 通用包，原生支援 Apple Silicon（`arm64`）與 Intel（`x86_64`）macOS 14+，且已適配 Intel 獨立顯卡 Metal 渲染。
 - **啟動中卡住想中止**：在啟用或復檢期間可直接點介面上的 **「取消」** 按鈕，立即中斷探測並安全退回待命狀態。
 - **Clash 主核心意外退出導致斷網**：`v1.0.4+` 支援在 Clash 核心已退出時手動點 **「暫停保護」** 安全放行防火牆（不影響未手動暫停時的崩潰防漏熔斷）；如按鈕仍無法響應再使用第 6 節離線恢復指令。
 - **Hysteria2 前置報 `301` 認證失敗或休眠喚醒後出口超時**：

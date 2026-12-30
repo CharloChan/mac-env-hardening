@@ -1,6 +1,6 @@
 # mac-env-hardening
 
-一套面向 **Apple Silicon macOS** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固、底層線路熔斷保護與 **iOS 臨時訂閱 Claude 專項護航** 的 **標準 AI Agent Skill（v2.5）**。
+一套面向 **macOS 14+（Apple Silicon / Intel `x86_64` 雙架構通用）** 的端到端防洩漏、三軌智慧分流代理、3 維度本機分流掃描、防家寬 IP 送中、本地 Claude 憑證清理／風控自動加固、底層線路熔斷保護與 **iOS 臨時訂閱 Claude 專項護航** 的 **標準 AI Agent Skill（v2.5）**。
 
 遵循業界標準 **Progressive Disclosure（主控精簡 ＋ 腳本封裝 ＋ 按需載入手冊）**、**意圖直達 ＋ 模糊喚醒 6 選 1 選單**、**斷點續跑感知**，以及 **Tier 1 / Tier 2 / Tier 3 通用能力適配**與 **3 次合併斷點連續推進（Stage 1 → Stage 8）**。
 
@@ -34,7 +34,7 @@
    - 自動適配 2026 版 Meta 帳號管理中心（Facebook & Instagram），關閉「來自其他商企的動態（Activity from other businesses）」；遇未登入／2FA／reCAPTCHA 自動停手提醒不繞過；全部完成後自動嘗試關閉並驗證釋放 `127.0.0.1:9222` 除錯口
    - **通用能力適配**：具備桌面控制能力的 AI（Tier 1）直接操作介面免開除錯端口；終端型 AI（Tier 2）自動走內建零依賴 Node.js v22+ CDP 腳本
 5. **底層熔斷保護與全機嚴格驗收（Stage 4/6/7/8）**
-   - 分階段自動下載安裝 Clash Verge Rev、Google Chrome、Santa 與獨立可攜版 [RouteGuard（线路保护）](https://github.com/CharloChan/RouteGuard)
+   - 分階段自動下載安裝 Clash Verge Rev、Google Chrome、Santa 與 Universal 2 雙架構獨立可攜版 [RouteGuard（线路保护）](https://github.com/CharloChan/RouteGuard)（`v1.0.10+` 原生支援 Apple Silicon 與 Intel `x86_64`）
    - `audit_env.sh --strict` 全機 45+ 項唯讀體檢（含衝突代理檢查、Clash `verge.yaml`/`clash-verge.yaml` 安全不變量與 iCloud 私密中轉封堵、Tailscale DNS 衝突偵測、Santa 與 RouteGuard `GUARDED` 狀態、**Claude Code CLI `< 2.1.354` 死鎖版本預警、高危第三方額度監控軟體（`CodexBar` / `OpenUsage` / `Orca` / `Magpie` 等）與 `.oauth_refresh.lock` 掃描**、出口 IP 與時區一致性）
 6. **iOS 手機臨時訂閱 Claude 專項配置與護航（模式 F · `build_ios_claude_sub.py`）**
    - 專攻「iPhone 10 分鐘下載並透過美區 App Store 完成 Claude IAP 訂閱 → 訂完立即卸載 → 日後充美區禮品卡自動續費」場景

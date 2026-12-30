@@ -71,8 +71,10 @@ ARCH="$(uname -m)"
 MACOS_VER="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
 if [[ "$ARCH" == "arm64" ]]; then
   ok "晶片架構: Apple Silicon ($ARCH)"
+elif [[ "$ARCH" == "x86_64" ]]; then
+  ok "晶片架構: Intel ($ARCH)（RouteGuard v1.0.10+ Universal 2 原生支援）"
 elif [[ "$MODE" == "full" ]]; then
-  fail "晶片架構: $ARCH（完整版 RouteGuard 僅支援 Apple Silicon arm64）"
+  fail "晶片架構: $ARCH（完整版 RouteGuard 支援 Apple Silicon arm64 與 Intel x86_64）"
 else
   warn "晶片架構: $ARCH（僅適用基礎版）"
 fi
@@ -531,8 +533,8 @@ try:
         last_reason = (st.get("lastFault") or {}).get("reason") or "無"
         sev = "FAIL" if mode == "full" else "WARN"
         print(f"{sev}|RouteGuard 目前狀態: {phase} ({rev_txt}，非 GUARDED) | 預期出口: {expected_ip} | 受保護目標數: {apps} | 最近故障: {last_reason}")
-    if isinstance(rev, int) and rev < 60:
-        print(f"WARN|RouteGuard 後台版本偏舊（REV {rev} < 60 / v1.0.6）；建議更新至 v1.0.6+ 以啟用喚醒重連、死核安全暫停與全網段 VPN DNS 偵測")
+    if isinstance(rev, int) and rev < 64:
+        print(f"WARN|RouteGuard 後台版本偏舊（REV {rev} < 64 / v1.0.10）；建議更新至 v1.0.10+ 以啟用 Universal 2 雙架構、高負載防誤殺續租、通用虛擬組網放行與全網段 VPN DNS 偵測")
     if failed:
         print(f"FAIL|RouteGuard 失敗檢查項: {', '.join(failed)}")
 except PermissionError as e:

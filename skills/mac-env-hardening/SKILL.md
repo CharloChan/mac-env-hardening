@@ -1,7 +1,7 @@
 ---
 name: mac-env-hardening
 description: >-
-  End-to-end guided setup and modular toolkit for hardening an Apple Silicon macOS
+  End-to-end guided setup and modular toolkit for hardening a macOS 14+ (Apple Silicon / Intel)
   machine: region/timezone lock, Location Services disablement, full-interface IPv6
   blocking, optional 7-layer local Claude Desktop/CLI credential wipe & app uninstall,
   5-layer local app/service/dev-mirror/browser split-routing scan with safe Clash rule

@@ -295,8 +295,8 @@ install_santa() {
 }
 
 install_routeguard() {
-  if [[ "$ARCH" != "arm64" ]]; then
-    log_fail "線路保護（RouteGuard）僅支援 Apple Silicon (arm64)，目前晶片為 $ARCH"
+  if [[ "$ARCH" != "arm64" && "$ARCH" != "x86_64" ]]; then
+    log_fail "線路保護（RouteGuard）僅支援 Apple Silicon (arm64) 與 Intel (x86_64)，目前晶片為 $ARCH"
     return 1
   fi
   if [[ -d "/Applications/线路保护.app" && "$FORCE" -eq 0 ]]; then
@@ -307,8 +307,10 @@ install_routeguard() {
   if [[ -n "$LOCAL_DMG" ]]; then
     dmg="$LOCAL_DMG"
   else
+    local pattern='(universal|arm64)\.dmg$'
+    [[ "$ARCH" == "x86_64" ]] && pattern='(universal|x86_64|x64)\.dmg$'
     local url
-    url="$(github_latest_asset_url "CharloChan/RouteGuard" 'arm64\.dmg$')" || {
+    url="$(github_latest_asset_url "CharloChan/RouteGuard" "$pattern")" || {
       log_fail "無法取得 RouteGuard 最新 DMG（https://github.com/CharloChan/RouteGuard/releases/latest），可改用 --local-dmg"
       return 1
     }
